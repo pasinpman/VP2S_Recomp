@@ -1,5 +1,8 @@
 // Native mesh assets, game object records and scalar rendering mathematics.
 // No runtime packet decoding, transport replay or vector-machine state.
+#if defined(__ANDROID__)
+#include <sched.h>
+#endif
 #include "native_cast.h"
 #include "native_env.h"
 #include "native_models.h"
@@ -500,6 +503,20 @@ namespace {
 constexpr size_t kParallelMeshes=4;
 bool meshTraces(){static const bool on=VP2S_ENV("VP2S_BOZO_TRACE_TABLE_B") || VP2S_ENV("VP2S_BOZO_DEBUG_LIGHT_OBJECT") ||
     VP2S_ENV("VP2S_BOZO_TRACE_QUEUES");return on;}
+#if defined(__ANDROID__)
+// Phones have one or two prime cores. The game thread runs there, and workers that spin on the same cores take turns
+// with it (Odin 3, Royal Underground Cavern: half the prime-core time went to spinning workers). Keep the workers on the
+// other cores when the chip has slower ones.
+void avoidFastestCores(){
+    const unsigned cores=std::min(std::thread::hardware_concurrency(),unsigned(CPU_SETSIZE));
+    std::vector<long> speed(cores,0);long fastest=0;
+    for(unsigned c=0;c<cores;++c)if(FILE *f=std::fopen(std::format("/sys/devices/system/cpu/cpu{}/cpufreq/cpuinfo_max_freq",c).c_str(),"r")){
+        if(std::fscanf(f,"%ld",&speed[c])!=1)speed[c]=0;std::fclose(f);fastest=std::max(fastest,speed[c]);}
+    cpu_set_t set;CPU_ZERO(&set);unsigned n=0;
+    for(unsigned c=0;c<cores;++c)if(speed[c]>0 && speed[c]<fastest){CPU_SET(c,&set);++n;}
+    if(n)sched_setaffinity(0,sizeof set,&set);
+}
+#endif
 class MeshWorkers {
 public:
     static MeshWorkers &instance(){static MeshWorkers &w=*new MeshWorkers;return w;}   // never destroyed: threads live to the end
@@ -522,6 +539,8 @@ private:
         for(unsigned k=0;k<n;++k)threads.emplace_back([this]{
 #ifdef _WIN32
             SetThreadPriority(GetCurrentThread(),2);   // THREAD_PRIORITY_HIGHEST: the game thread waits for them
+#elif defined(__ANDROID__)
+            avoidFastestCores();
 #endif
             loop();});}
     void work(const std::function<void(size_t)> &fn,size_t n){for(size_t k;(k=next.fetch_add(1))<n;)fn(k);}

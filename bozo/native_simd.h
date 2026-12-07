@@ -44,7 +44,10 @@ namespace vp2s
 #elif defined(__aarch64__)
         uint64_t v;
         asm volatile("mrs %0, cntvct_el0" : "=r"(v));
-        return v * 32u; // the counter runs at ~19-50 MHz: scale toward CPU cycles so cycle budgets stay similar
+        // The counter runs at cntfrq (19.2 MHz on Snapdragon). Scale it to a 4 GHz time-stamp counter, the rate the
+        // spin budgets (kSpinCycles) were written for.
+        static const uint64_t scale = [] { uint64_t f; asm volatile("mrs %0, cntfrq_el0" : "=r"(f)); return f ? (4000000000ull + f / 2) / f : 1; }();
+        return v * scale;
 #else
         return uint64_t(std::chrono::steady_clock::now().time_since_epoch().count());
 #endif

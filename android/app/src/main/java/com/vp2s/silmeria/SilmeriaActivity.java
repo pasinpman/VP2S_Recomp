@@ -4,6 +4,8 @@ import android.os.Bundle;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.util.Log;
+import android.view.InputDevice;
+import android.view.KeyEvent;
 
 import org.libsdl.app.SDLActivity;
 
@@ -80,6 +82,20 @@ public class SilmeriaActivity extends SDLActivity {
             setEnv(e.getKey(), e.getValue());
         Log.i(TAG, "data folder " + dataFolder() + ", disc " + isoFile());
         super.onCreate(savedInstanceState);
+    }
+
+    // A handheld's Back / Return key on its gamepad (Odin 3: the pad sends KEYCODE_BACK) would reach the game as
+    // Select, which the game already has. Send it as the pad's Guide button instead, which opens the runner's own
+    // settings window, like the middle button on a PC controller.
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK
+                && (event.getSource() & (InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_JOYSTICK)) != 0) {
+            event = new KeyEvent(event.getDownTime(), event.getEventTime(), event.getAction(), KeyEvent.KEYCODE_BUTTON_MODE,
+                    event.getRepeatCount(), event.getMetaState(), event.getDeviceId(), event.getScanCode(),
+                    event.getFlags(), event.getSource());
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override
