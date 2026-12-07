@@ -1,0 +1,407 @@
+BozoEngine 0.7.31: steadier pacing on a vsync display (VP2S cave stutter work, 2026-12-06).
+
+- vblank_wait.cpp: a swap that returns well within a refresh waits for the vertical blank (D3DKMTWaitForVerticalBlankEvent),
+  so each present marks a real refresh. PS2X_NO_VBLANK_WAIT=1 turns it off.
+- frame_pacer.h: display-paced frames end on a present by its timestamp (displayPresentTimeNs), not a count,
+  and the schedule is put back in phase with the refreshes when it drifts (a TV a little under 60 Hz).
+- window.cpp: a refresh with no new picture by 0.6 of its period shows the last one again on time.
+- PS2X_PACE_TRACE=<stem> writes per-frame and per-present timings to <stem>.frames.csv / .presents.csv.
+
+external/BozoEngine is fetched from the pinned release (cmake/bozo_engine.json) and is not tracked, so apply this
+after a fresh fetch:  git apply -p1 --directory=external/BozoEngine patches/bozo_engine/0.7.31-display-pacing.patch
+
+diff --git a/runtime/CMakeLists.txt b/runtime/CMakeLists.txt
+index 25264d8..6f21d20 100644
+--- a/runtime/CMakeLists.txt
++++ b/runtime/CMakeLists.txt
+@@ -137,6 +137,7 @@ if(BOZO_APP)
+ 
+   add_library(bozo_app STATIC
+     app/window.cpp
++    app/vblank_wait.cpp
+     app/device_pad.cpp
+     app/input_bindings.cpp
+     app/app.cpp
+diff --git b/runtime/app/vblank_wait.cpp b/runtime/app/vblank_wait.cpp
+new file mode 100644
+index 0000000..214483e
+--- /dev/null
++++ b/runtime/app/vblank_wait.cpp
+@@ -0,0 +1,135 @@
++// SPDX-License-Identifier: MIT
++//
++// The display's vertical blank, waited for (window.cpp's vsync presents). On Windows a swap with vsync does not always
++// wait for a refresh: once the driver has room in its queue, SDL_GL_SwapWindow and glFinish return at once, a few
++// milliseconds before the refresh the picture will show at. The presents then no longer mark the refreshes, the game's
++// frames (ending on them: FramePacer) drift to just before the refresh's deadline, and about one picture in thirteen
++// missed it (VP2S on a 60 Hz LG TV: 55.5 pictures a second at 60 game frames, a stutter four times a second, until a
++// load's stall happened to put the presents back after the refresh). waitForVBlank waits for the next vertical blank
++// of the monitor showing the window (D3DKMTWaitForVerticalBlankEvent), so the present ends on the refresh again.
++#include "vblank_wait.h"
++
++#ifdef _WIN32
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++
++#include <cwchar>
++
++namespace bozo::app
++{
++namespace
++{
++using KmtHandle = UINT;
++struct KmtOpenAdapterFromHdc
++{
++    HDC hDc;
++    KmtHandle hAdapter;
++    LUID adapterLuid;
++    UINT vidPnSourceId;
++};
++struct KmtWaitForVerticalBlankEvent
++{
++    KmtHandle hAdapter;
++    KmtHandle hDevice;
++    UINT vidPnSourceId;
++};
++struct KmtCloseAdapter
++{
++    KmtHandle hAdapter;
++};
++using OpenAdapterFn = LONG(APIENTRY *)(KmtOpenAdapterFromHdc *);
++using WaitFn = LONG(APIENTRY *)(const KmtWaitForVerticalBlankEvent *);
++using CloseFn = LONG(APIENTRY *)(const KmtCloseAdapter *);
++
++struct Waiter
++{
++    OpenAdapterFn open = nullptr;
++    WaitFn wait = nullptr;
++    CloseFn close = nullptr;
++    bool loaded = false;
++    HMONITOR monitor = nullptr;
++    KmtHandle adapter = 0;
++    UINT source = 0;
++
++    void load()
++    {
++        loaded = true;
++        if (HMODULE gdi = GetModuleHandleW(L"gdi32.dll"))
++        {
++            open = reinterpret_cast<OpenAdapterFn>(reinterpret_cast<void *>(GetProcAddress(gdi, "D3DKMTOpenAdapterFromHdc")));
++            wait = reinterpret_cast<WaitFn>(reinterpret_cast<void *>(GetProcAddress(gdi, "D3DKMTWaitForVerticalBlankEvent")));
++            close = reinterpret_cast<CloseFn>(reinterpret_cast<void *>(GetProcAddress(gdi, "D3DKMTCloseAdapter")));
++        }
++    }
++
++    void release()
++    {
++        if (adapter != 0 && close)
++        {
++            const KmtCloseAdapter args{adapter};
++            close(&args);
++        }
++        adapter = 0;
++        monitor = nullptr;
++    }
++
++    bool attach(HWND window)
++    {
++        HMONITOR now = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
++        if (now == monitor && adapter != 0)
++            return true;
++        release();
++        MONITORINFOEXW info{};
++        info.cbSize = sizeof(info);
++        if (!now || !GetMonitorInfoW(now, &info))
++            return false;
++        HDC dc = CreateDCW(info.szDevice, info.szDevice, nullptr, nullptr);
++        if (!dc)
++            return false;
++        KmtOpenAdapterFromHdc args{};
++        args.hDc = dc;
++        const bool ok = open(&args) == 0;
++        DeleteDC(dc);
++        if (!ok)
++            return false;
++        monitor = now;
++        adapter = args.hAdapter;
++        source = args.vidPnSourceId;
++        return true;
++    }
++};
++
++Waiter &waiter()
++{
++    static Waiter w;
++    return w;
++}
++} // namespace
++
++bool waitForVBlank(void *nativeWindow)
++{
++    Waiter &w = waiter();
++    if (!w.loaded)
++        w.load();
++    if (!w.open || !w.wait || !nativeWindow || !w.attach(static_cast<HWND>(nativeWindow)))
++        return false;
++    const KmtWaitForVerticalBlankEvent args{w.adapter, 0, w.source};
++    if (w.wait(&args) != 0)
++    {
++        w.release(); // the adapter went away (a driver reset, a monitor change): opened again next time
++        return false;
++    }
++    return true;
++}
++} // namespace bozo::app
++#else
++namespace bozo::app
++{
++bool waitForVBlank(void *) { return false; }
++} // namespace bozo::app
++#endif
+diff --git b/runtime/app/vblank_wait.h b/runtime/app/vblank_wait.h
+new file mode 100644
+index 0000000..4cdfa29
+--- /dev/null
++++ b/runtime/app/vblank_wait.h
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++
++namespace bozo::app
++{
++// Waits for the next vertical blank of the monitor showing the window (its native handle: a Win32 HWND). False where
++// that cannot be done (not Windows, no such display API, the adapter not opened): nothing was waited for.
++bool waitForVBlank(void *nativeWindow);
++} // namespace bozo::app
+diff --git a/runtime/app/window.cpp b/runtime/app/window.cpp
+index 5aee15b..bd740c8 100644
+--- a/runtime/app/window.cpp
++++ b/runtime/app/window.cpp
+@@ -11,6 +11,7 @@
+ #include "bozo/app/input_bindings.h"
+ #include "bozo/app/panel.h"
+ #include "reshade_bridge.h"
++#include "vblank_wait.h"
+ #include "bozo/app/png.h"
+ #include "bozo/app/profiler.h"
+ #include "bozo/app/video_settings.h"
+@@ -654,7 +655,22 @@ namespace bozo::app
+             bool isFresh;
+             if (rate == 0)
+             {
+-                isFresh = renderer.waitForFrame(seen, 1.0 / 30.0);
++                // On the display's refreshes (the pacer locked to them): a refresh with no new picture by six tenths of
++                // its period shows the last one again, so every refresh still has its present (and its time, which the
++                // game's frames end on). Waiting a 30th of a second for the picture instead, a frame the game made
++                // without one (VP2S in the cave, a few a second) cost the next frame its refresh too: it ended at its
++                // window's end, its picture a refresh late, the game's step 21 ms (and the game, seeing a slow frame,
++                // skipped more pictures): bursts of stutter for seconds.
++                double wait = 1.0 / 30.0;
++                if (const uint32_t displayUs = FramePacer::displayPeriodUs().load(std::memory_order_relaxed);
++                    displayUs != 0u && options.vsync && !options.lockstep && !options.hidden)
++                {
++                    const int64_t lastNs = FramePacer::displayPresentTimeNs().load(std::memory_order_acquire);
++                    const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
++                    const double left = (static_cast<double>(lastNs) + 0.6e3 * displayUs - static_cast<double>(nowNs)) / 1e9;
++                    wait = std::clamp(left, 0.0, 1.0 / 30.0);
++                }
++                isFresh = renderer.waitForFrame(seen, wait);
+                 if (options.lockstep)
+                 {
+                     if (!isFresh)
+@@ -914,6 +930,8 @@ namespace bozo::app
+                 g.BlitFramebuffer(0, 0, pw, ph, 0, 0, pw, ph, render::gl::kColorBufferBit, render::gl::GLenum(0x2600) /* GL_NEAREST */);
+                 g.BindFramebuffer(render::gl::kFramebuffer, 0);
+             }
++            // When the swap was asked for: a swap that returns well within a refresh did not wait for one (below).
++            const Clock::time_point submitted = Clock::now();
+             SDL_GL_SwapWindow(window);
+             // On the monitor's vsync at the game's rate (no frames between, not lockstep, a shown window): the present
+             // waited out (glFinish after the swap returns at the refresh it lands on), so the driver queues no frames
+@@ -929,7 +947,18 @@ namespace bozo::app
+                 if (rate == 0 && options.vsync && !options.lockstep && !options.hidden && !noFinish)
+                 {
+                     g.Finish();
+-                    const Clock::time_point swapped = Clock::now();
++                    Clock::time_point swapped = Clock::now();
++                    // A swap that came back well within a refresh did not wait for one (the driver queued it): wait
++                    // for the vertical blank it shows at, so the present marks the refresh (vblank_wait.cpp).
++                    // PS2X_NO_VBLANK_WAIT=1: as before.
++                    static const bool noVBlankWait = [] { const char *v = std::getenv("PS2X_NO_VBLANK_WAIT"); return v && *v == '1'; }();
++                    const double refreshUs = periodUs > 0.0 ? periodUs : 16667.0;
++                    if (!noVBlankWait && std::chrono::duration<double, std::micro>(swapped - submitted).count() < 0.5 * refreshUs)
++                    {
++                        void *hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
++                        if (waitForVBlank(hwnd))
++                            swapped = Clock::now();
++                    }
+                     const double us = lastSwap == Clock::time_point{} ? 0.0
+                                       : std::chrono::duration<double, std::micro>(swapped - lastSwap).count();
+                     lastSwap = swapped;
+@@ -981,6 +1010,24 @@ namespace bozo::app
+                         locked = steady >= 30u;
+                     FramePacer::displayPeriodUs().store(locked ? static_cast<uint32_t>(periodUs + 0.5) : 0u,
+                                                         std::memory_order_relaxed);
++                    {
++                        static std::FILE *trace = []() -> std::FILE * {
++                            std::string stem = std::getenv("PS2X_PACE_TRACE") ? std::getenv("PS2X_PACE_TRACE") : std::string();
++                            if (stem.empty())
++                                return nullptr;
++                            std::FILE *f = std::fopen((std::string(stem) + ".presents.csv").c_str(), "w");
++                            if (f)
++                                std::fputs("arrived,submitted,swapped,fresh\n", f);
++                            return f;
++                        }();
++                        if (trace)
++                        {
++                            const auto ns = [](Clock::time_point t) { return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count()); };
++                            std::fprintf(trace, "%lld,%lld,%lld,%d\n", ns(now), ns(submitted), ns(swapped), isFresh ? 1 : 0);
++                        }
++                    }
++                    FramePacer::displayPresentTimeNs().store(
++                        std::chrono::duration_cast<std::chrono::nanoseconds>(swapped.time_since_epoch()).count(), std::memory_order_release);
+                     FramePacer::displayPresents().fetch_add(1u, std::memory_order_release);
+                 }
+                 else if (lastSwap != Clock::time_point{})
+diff --git a/runtime/include/bozo/app/frame_pacer.h b/runtime/include/bozo/app/frame_pacer.h
+index cee3876..a2ff5f2 100644
+--- a/runtime/include/bozo/app/frame_pacer.h
++++ b/runtime/include/bozo/app/frame_pacer.h
+@@ -12,6 +12,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <iterator>
++#include <string>
+ #include <thread>
+ 
+ #include "bozo/app/determinism.h"
+@@ -109,6 +110,12 @@ public:
+         static std::atomic<uint32_t> period{0};
+         return period;
+     }
++    // The last of those presents' time (std::chrono::steady_clock, nanoseconds since its epoch), stored before the count.
++    static std::atomic<int64_t> &displayPresentTimeNs() noexcept
++    {
++        static std::atomic<int64_t> time{0};
++        return time;
++    }
+ 
+     // Waits until the cap allows the next frame to start, then returns the time since the previous frame end.
+     double frameEnd()
+@@ -145,11 +152,20 @@ public:
+             // game a frame each time: 56 frames a second, and the sound the game makes ran dry (underruns).
+             const auto period = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / cap));
+             const Clock::time_point earliest = m_previous + period * 9 / 10, latest = m_previous + period * 5 / 4;
+-            // Presents counted past m_displaySeen are refreshes this frame may end on (signed: see below).
++            // A refresh this frame may end on: a present made at or after the window's start (its time, from the window).
++            // Counting presents instead (each one past those seen, the one a frame gone without its refresh missed
++            // given to that frame) lost the display for good after one stall: each frame then gave the one present in
++            // its window to the frame before, ended at the window's end without one (20.8 ms after the last), and the
++            // game ran on the pacer's clock, its pictures drifting across the refreshes: a picture missed its refresh
++            // about four times a second until the next load (VP2S on a 60 Hz TV after loading a saved state).
++            const int64_t earliestNs = std::chrono::duration_cast<std::chrono::nanoseconds>(earliest.time_since_epoch()).count();
++            // (Nor the present the last frame ended on, when a frame that ran long put its window's start before it.)
+             const auto presented = [&] {
+-                return static_cast<int64_t>(displayPresents().load(std::memory_order_acquire) - m_displaySeen) > 0;
++                const int64_t t = displayPresentTimeNs().load(std::memory_order_acquire);
++                return t >= earliestNs && t > m_presentUsedNs;
+             };
+             bool refreshed = false;
++            const int64_t enteredNs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+             for (;;)
+             {
+                 now = Clock::now();
+@@ -158,15 +174,51 @@ public:
+                     break;
+                 sleepUntil(now + std::chrono::microseconds(250));
+             }
+-            // Gone without its refresh's present: that present, when it comes, is this frame's, not the next one's (taken
+-            // as the next refresh, it let the next frame go at once: 64 frames a second under a present a quarter
+-            // period late).
+-            m_displaySeen = displayPresents().load(std::memory_order_acquire) + (refreshed ? 0u : 1u);
++            if (refreshed)
++                m_presentUsedNs = displayPresentTimeNs().load(std::memory_order_acquire);
++            if (std::FILE *trace = paceTrace())
++                std::fprintf(trace, "%lld,%lld,%lld,%lld,%d\n", static_cast<long long>(enteredNs),
++                             static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count()),
++                             static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(earliest.time_since_epoch()).count()),
++                             static_cast<long long>(displayPresentTimeNs().load(std::memory_order_acquire)), refreshed ? 1 : 0);
++            // Gone without its refresh's present: that present, when it comes (before the next frame's window starts, nine
++            // tenths of a period on), is not the next frame's refresh (taken as one, it let the next frame go at once: 64
++            // frames a second under a present a quarter period late).
+             // A frame late for its refresh (it ran past it, so the present it waits for has already come) keeps the
+             // schedule below, as on the pacer's clock: a game drawing every other frame (24 ms, then 1 ms) otherwise
+             // made its light frame wait for one more refresh, a pair in three refreshes. On time, the frame takes the
+-            // refresh it woke at (the monitor's own rate, 59.94 Hz or 60).
++            // refresh it woke at (the monitor's own rate, 59.94 Hz or 60): the present's own time, the next frame's window
++            // measured from it. (Kept on the schedule instead whenever the refresh came after it, the frames never followed
++            // a refresh slower than the cap's period: the schedule fell behind the refreshes a little each frame, and once
++            // a quarter period behind, the window closed before its refresh came; for seconds at a time a picture missed
++            // its refresh four to nine times a second. VP2S on a TV a little under 60 Hz.)
+             due = m_previous + period;
++            if (!refreshed)
++            {
++                // Gone without a refresh while the display goes on presenting (one in the last period, outside this
++                // frame's window): the schedule is out of phase with the refreshes, and on the cap's period it stays so
++                // (each window a period after the last, every present between them: the game on its own clock, its
++                // pictures crossing the refreshes, one missed every few frames, from boot or a load until a slow
++                // monitor's drift brought the phase back). The next window is measured from that present instead.
++                const int64_t presentNs = displayPresentTimeNs().load(std::memory_order_acquire);
++                const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
++                const int64_t periodNs = std::chrono::duration_cast<std::chrono::nanoseconds>(period).count();
++                if (presentNs > m_presentUsedNs && presentNs <= nowNs && nowNs - presentNs < periodNs)
++                {
++                    due = Clock::time_point(std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(presentNs)));
++                    m_presentUsedNs = presentNs;
++                }
++            }
++            else
++            {
++                const int64_t presentNs = m_presentUsedNs;
++                if (presentNs >= enteredNs)
++                {
++                    due = Clock::time_point(std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(presentNs)));
++                    if (now < due)
++                        now = due;
++                }
++            }
+         }
+         else if (cap != 0u && m_paced.load(std::memory_order_relaxed))
+         {
+@@ -216,6 +268,22 @@ private:
+         return off;
+     }
+ 
++    // PS2X_PACE_TRACE=<file stem>: each display-paced frame end to <stem>.frames.csv (entered, ended, window start, last
++    // present, refreshed; steady_clock ns). The window writes its presents to <stem>.presents.csv.
++    static std::FILE *paceTrace()
++    {
++        static std::FILE *file = []() -> std::FILE * {
++            std::string stem = std::getenv("PS2X_PACE_TRACE") ? std::getenv("PS2X_PACE_TRACE") : std::string();
++            if (stem.empty())
++                return nullptr;
++            std::FILE *f = std::fopen((std::string(stem) + ".frames.csv").c_str(), "w");
++            if (f)
++                std::fputs("entered,ended,earliest,present,refreshed\n", f);
++            return f;
++        }();
++        return file;
++    }
++
+     static bool statsWanted()
+     {
+         static const bool wanted = []
+@@ -261,7 +329,7 @@ private:
+     std::atomic<double> m_lastStep{1.0 / 60.0};
+     std::chrono::steady_clock::time_point m_previous{};
+     std::chrono::steady_clock::time_point m_lastReturn{};
+-    uint64_t m_displaySeen = 0;
++    int64_t m_presentUsedNs = 0; // the present the last display-paced frame ended on
+     // PS2X_FRAME_STATS (the game's thread only)
+     std::chrono::steady_clock::time_point m_statsSince{};
+     double m_workSum = 0.0, m_workMax = 0.0;

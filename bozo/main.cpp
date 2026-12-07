@@ -53,6 +53,7 @@
 #include "native_trail.h"
 #include "native_camp_cheats.h"
 #include "native_settings_tabs.h"
+#include "native_button_prompts.h"
 #include "native_spr_writer.h"
 #include "native_ui_text.h"
 #include "native_screen_zoom.h"
@@ -1679,6 +1680,9 @@ int main(int argc,char **argv) {
         // older runner's: test runs (--hidden-window) keep fresh cards in memory.
         if(options.cardDir.empty() && !hiddenWindow && !bozo::app::userDirectory().empty()){
             const auto cards=bozo::app::userDirectory()/"cards";std::filesystem::create_directories(cards);options.cardDir=cards.string();}
+        // The button prompt style (Settings > Graphics > Button Prompts), kept in buttons.ini in the user folder; test
+        // runs take VP2S_BUTTON_PROMPTS only.
+        if(!hiddenWindow && !bozo::app::userDirectory().empty())vp2s::loadButtonPrompts(bozo::app::userDirectory()/"buttons.ini");
         if(!hiddenWindow){bozo::app::startLogging();bozo::app::installCrashHandler();}
     }
 #endif
@@ -1770,6 +1774,8 @@ int main(int argc,char **argv) {
                 step("depth probes");if(!a.loading() || !a.atEnd())host.depthProbes.serialize(a);
                 step("scene");host.scene.serialize(a,&dispatcher.runtime());
                 step("debug fonts");host.fonts.serialize(a,host.textures);
+                // A load during a movie: its picture (the renderer's backdrop) and streams end with it.
+                if(a.loading() && host.mediaBuffers.playing()){host.mediaBuffers.forget();bozo::render::Renderer::instance().clearBackdrop();}
                 step("done");},
             [&]{for(auto why:{host.dbc->unsaveable(),host.sprites.unsaveable(),host.windows.unsaveable(),host.uiTexts.unsaveable(),host.scene.unsaveable()})
                     if(!why.empty())return why;
@@ -1846,6 +1852,12 @@ int main(int argc,char **argv) {
             // renderer publishes, the PC's gamepads and keyboard as the pads, the mixer's samples played.
             bozo::app::DevicePad pad;
             if(options.padScript.empty() && !hiddenWindow)host.native.libraries().pad.input=&pad;
+            // The PC reads the disc at once: the drive's time is not charged to the game's clock. Charged, a read made
+            // while walking (the cave, a new screen's data: a 100 ms seek and its sectors) took one frame 8 fields of
+            // the EE clock; the game then jumped ahead and drew every other frame for a while (a visible stutter, the
+            // music skipping with it). VP2S_DRIVE_TIME=1 keeps the PS2 drive's time (comparisons only).
+            if(!VP2S_ENV("VP2S_DRIVE_TIME"))host.native.libraries().cd.driveTime=false;
+            else std::fprintf(stderr,"[vp2s:window] VP2S_DRIVE_TIME: the PS2 drive's time is charged to the game's clock\n");
             // The speakers' queue: 64 ms (the engine's default 32). A map change still has frames of about 26 ms
             // (2026-11-29, warp 79 -> 13), and the sound is made on the game's frames, so a 32 ms queue ran dry for 17 ms
             // (the crackle the user heard); the hidden window's queue model shows 0 ms missing at 64.
