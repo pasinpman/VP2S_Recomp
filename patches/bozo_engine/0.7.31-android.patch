@@ -1,13 +1,16 @@
 BozoEngine 0.7.31: Android (OpenGL ES 3.0, arm64) support for the VP2S Android port (2026-12-07).
 
 - gl.h / gl.cpp: BOZO_GLES on __ANDROID__; glClearDepth maps to glClearDepthf.
-- present_gl.cpp: shaders are rewritten to "#version 300 es" with default precisions; noperspective asks for
-  GL_NV_shader_noperspective_interpolation and is dropped if the driver refuses it.
+- present_gl.cpp: shaders are rewritten to GLSL ES with default precisions. One version for all, probed once:
+  "#version 320 es" then "300 es" with GL_NV_shader_noperspective_interpolation (Adreno's 3.00 compiler rejects
+  noperspective), else 300 es with noperspective dropped.
 - window.cpp: asks SDL for an OpenGL ES 3.0 context. panel.cpp: ImGui GLSL "#version 300 es"; no clock_cast in libc++.
 - vu0.cpp: toward-zero rounding through <cfenv> off x86 (MXCSR on x86).
 - dispatcher.cpp: _setjmp/_longjmp where __builtin_setjmp is unavailable (arm64).
 - present_gl.cpp: the depth-of-field depth copy is a depth blit on OpenGL ES (CopyTexSubImage2D copies no depth there;
   dialogue scenes came out fully blurred).
+- present_gl.cpp: the depth tiles (lens flares) read on OpenGL ES through a depth blit and a shader that packs depth
+  into an RGBA8 target as the desktop depth<<8 word (ES reads back no depth).
 
 Apply after the display-pacing patch, on a fresh fetch:
   git apply -p1 --directory=external/BozoEngine patches/bozo_engine/0.7.31-android.patch
@@ -232,7 +235,7 @@ index a3424f8..82e1ad5 100644
          absent = "gl" #name;
          BOZO_GL_FUNCTIONS(BOZO_GL_LOAD)
 diff --git a/runtime/render/present_gl.cpp b/runtime/render/present_gl.cpp
-index 44c83a3..5f366a7 100644
+index 44c83a3..33d4ebd 100644
 --- a/runtime/render/present_gl.cpp
 +++ b/runtime/render/present_gl.cpp
 @@ -440,7 +440,28 @@ void main()
@@ -244,13 +247,13 @@ index 44c83a3..5f366a7 100644
 +        // The desktop GLSL 3.30 sources as GLSL ES 3.00: the version line, default precisions, and noperspective through
 +        // GL_NV_shader_noperspective_interpolation (Adreno, Mali), or dropped where the driver lacks it (colours then
 +        // interpolate in perspective: close, not exact).
-+        std::string glesShaderSource(const char *source, bool noPerspective)
++        std::string glesShaderSource(const char *source, bool noPerspective, const char *version = "#version 300 es")
 +        {
 +            std::string s(source);
 +            const std::string desktop = "#version 330";
 +            if (s.compare(0, desktop.size(), desktop) == 0)
 +                s.erase(0, desktop.size());
-+            std::string head = "#version 300 es";
++            std::string head = version;
 +            if (noPerspective && s.find("noperspective") != std::string::npos)
 +                head += "\n#extension GL_NV_shader_noperspective_interpolation : require";
 +            head += "\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;";
@@ -265,19 +268,40 @@ index 44c83a3..5f366a7 100644
          {
              const gl::Api &g = gl::api();
              const gl::GLuint shader = g.CreateShader(type);
-@@ -459,6 +480,20 @@ void main()
+@@ -459,6 +480,41 @@ void main()
              return shader;
          }
  
 +        gl::GLuint compileShader(gl::GLenum type, const char *source)
 +        {
 +#if defined(BOZO_GLES)
-+            const std::string exact = glesShaderSource(source, true);
-+            if (const gl::GLuint shader = compileShaderSource(type, exact.c_str()))
-+                return shader;
-+            std::fprintf(stderr, "[renderer] retrying without noperspective\n");
-+            const std::string plain = glesShaderSource(source, false);
-+            return compileShaderSource(type, plain.c_str());
++            // One GLSL ES version for every shader (a program's stages must share it), chosen once: noperspective
++            // through GL_NV_shader_noperspective_interpolation in GLSL ES 3.20, else in 3.00 (3.20 first: Adreno lists the
++            // extension but its 3.00 compiler calls noperspective a reserved word), else none (dropped).
++            static const char *const version = []() -> const char * {
++                const char *probe = "#version 330\nnoperspective out float vProbe;\nvoid main() { vProbe = 1.0; gl_Position = vec4(0.0); }\n";
++                const gl::Api &g = gl::api();
++                for (const char *v : {"#version 320 es", "#version 300 es"})
++                {
++                    const std::string text = glesShaderSource(probe, true, v);
++                    const gl::GLuint shader = g.CreateShader(gl::kVertexShader);
++                    const char *ptr = text.c_str();
++                    g.ShaderSource(shader, 1, &ptr, nullptr);
++                    g.CompileShader(shader);
++                    gl::GLint ok = 0;
++                    g.GetShaderiv(shader, gl::kCompileStatus, &ok);
++                    g.DeleteShader(shader);
++                    if (ok)
++                    {
++                        std::fprintf(stderr, "[renderer] GLSL: %s with noperspective\n", v);
++                        return v;
++                    }
++                }
++                std::fprintf(stderr, "[renderer] GLSL: #version 300 es, no noperspective on this driver (colours interpolate in perspective)\n");
++                return nullptr;
++            }();
++            const std::string text = version ? glesShaderSource(source, true, version) : glesShaderSource(source, false);
++            return compileShaderSource(type, text.c_str());
 +#else
 +            return compileShaderSource(type, source);
 +#endif
@@ -286,7 +310,7 @@ index 44c83a3..5f366a7 100644
          gl::GLuint linkProgram(const char *vertex, const char *fragment)
          {
              const gl::Api &g = gl::api();
-@@ -537,6 +572,7 @@ void main()
+@@ -537,6 +593,7 @@ void main()
          gl::GLuint fbo = 0, colour = 0, depth = 0;
          gl::GLuint presentTo = 0; // the framebuffer present() was called with (the window's, or a capture's own)
          gl::GLuint imageDepth=0;
@@ -294,7 +318,122 @@ index 44c83a3..5f366a7 100644
          int imageDepthWidth=0,imageDepthHeight=0;
          gl::GLuint blendDestination=0;   // the target before a GS-arithmetic image blend (blended in the shader)
          int blendDestinationWidth=0,blendDestinationHeight=0;
-@@ -1266,6 +1302,8 @@ void main()
+@@ -661,6 +718,114 @@ void main()
+         // The multisampled frame resolved into fbo (colour, depth and stencil), which is left bound; without
+         // anti-aliasing fbo is only bound. The blit takes the scissor and, on some drivers, the write masks: both opened
+         // for it and given back.
++#if defined(BOZO_GLES)
++        // OpenGL ES reads no depth with ReadPixels. The bound read framebuffer's depth is blitted to a texture, and a
++        // pass writes each depth into an RGBA8 pixel whose 32-bit word is the desktop read's DEPTH_STENCIL /
++        // UNSIGNED_INT_24_8 word (depth << 8), so the depth tiles take an RGBA / UNSIGNED_BYTE read unchanged.
++        // Leaves that RGBA8 target bound for reading and answers the read framebuffer to put back (or -1: failed).
++        gl::GLuint depthCopyTex = 0, depthCopyFbo = 0, depthWordTex = 0, depthWordFbo = 0, depthWordProgram = 0, depthWordVao = 0;
++        int depthWordWidth = 0, depthWordHeight = 0;
++        bool depthWordFailed = false;
++        gl::GLint depthAsColour(int w, int h)
++        {
++            const gl::Api &g = gl::api();
++            if (depthWordFailed)
++                return -1;
++            if (!depthWordProgram)
++            {
++                depthWordProgram = linkProgram(
++                    "#version 330\nvoid main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }\n",
++                    "#version 330\nuniform sampler2D uDepth;\nout vec4 fragColor;\n"
++                    "void main() { float d = texelFetch(uDepth, ivec2(gl_FragCoord.xy), 0).r; uint v = uint(d * 16777215.0 + 0.5);\n"
++                    "fragColor = vec4(0.0, float(v & 255u), float((v >> 8) & 255u), float((v >> 16) & 255u)) / 255.0; }\n");
++                if (!depthWordProgram)
++                {
++                    depthWordFailed = true;
++                    std::fprintf(stderr, "[renderer] no depth reads on this OpenGL ES driver (lens flares stay hidden)\n");
++                    return -1;
++                }
++                g.GenVertexArrays(1, &depthWordVao);
++            }
++            if (depthWordWidth != w || depthWordHeight != h)
++            {
++                const auto texture = [&](gl::GLuint &id, gl::GLenum internal, gl::GLenum format, gl::GLenum type)
++                {
++                    if (!id)
++                        g.GenTextures(1, &id);
++                    g.BindTexture(gl::kTexture2D, id);
++                    g.TexImage2D(gl::kTexture2D, 0, static_cast<gl::GLint>(internal), w, h, 0, format, type, nullptr);
++                    g.TexParameteri(gl::kTexture2D, gl::kTextureMinFilter, static_cast<gl::GLint>(gl::kNearest));
++                    g.TexParameteri(gl::kTexture2D, gl::kTextureMagFilter, static_cast<gl::GLint>(gl::kNearest));
++                };
++                g.ActiveTexture(gl::kTexture0);
++                gl::GLint bound = 0;
++                g.GetIntegerv(0x8069 /* TEXTURE_BINDING_2D */, &bound);
++                texture(depthCopyTex, gl::kDepth24Stencil8, gl::kDepthStencil, gl::kUnsignedInt248);
++                texture(depthWordTex, gl::kRgba8, gl::kRgba, gl::kUnsignedByte);
++                g.BindTexture(gl::kTexture2D, static_cast<gl::GLuint>(bound));
++                gl::GLint draw = 0;
++                g.GetIntegerv(0x8CA6 /* DRAW_FRAMEBUFFER_BINDING */, &draw);
++                if (!depthCopyFbo)
++                    g.GenFramebuffers(1, &depthCopyFbo);
++                if (!depthWordFbo)
++                    g.GenFramebuffers(1, &depthWordFbo);
++                g.BindFramebuffer(gl::kDrawFramebuffer, depthCopyFbo);
++                g.FramebufferTexture2D(gl::kDrawFramebuffer, gl::kDepthStencilAttachment, gl::kTexture2D, depthCopyTex, 0);
++                g.BindFramebuffer(gl::kDrawFramebuffer, depthWordFbo);
++                g.FramebufferTexture2D(gl::kDrawFramebuffer, gl::kColorAttachment0, gl::kTexture2D, depthWordTex, 0);
++                g.BindFramebuffer(gl::kDrawFramebuffer, static_cast<gl::GLuint>(draw));
++                depthWordWidth = w;
++                depthWordHeight = h;
++            }
++            gl::GLint read = 0, draw = 0, program = 0, vao = 0, active = 0, bound = 0, viewport[4] = {}, mask[4] = {};
++            g.GetIntegerv(0x8CAA /* READ_FRAMEBUFFER_BINDING */, &read);
++            g.GetIntegerv(0x8CA6 /* DRAW_FRAMEBUFFER_BINDING */, &draw);
++            g.GetIntegerv(0x8B8D /* CURRENT_PROGRAM */, &program);
++            g.GetIntegerv(0x85B5 /* VERTEX_ARRAY_BINDING */, &vao);
++            g.GetIntegerv(0x84E0 /* ACTIVE_TEXTURE */, &active);
++            g.GetIntegerv(gl::kViewport, viewport);
++            g.GetIntegerv(gl::kColorWritemask, mask);
++            const gl::GLenum caps[] = {gl::kBlend, gl::kDepthTest, gl::kStencilTest, gl::kScissorTest, gl::kCullFace};
++            gl::GLint enabled[5] = {};
++            for (int i = 0; i < 5; ++i)
++            {
++                g.GetIntegerv(caps[i], &enabled[i]);
++                g.Disable(caps[i]);
++            }
++            g.BindFramebuffer(gl::kDrawFramebuffer, depthCopyFbo);
++            g.BlitFramebuffer(0, 0, w, h, 0, 0, w, h, gl::kDepthBufferBit | gl::kStencilBufferBit, gl::kNearest);
++
++            g.BindFramebuffer(gl::kDrawFramebuffer, depthWordFbo);
++            g.Viewport(0, 0, w, h);
++            g.ColorMask(gl::kTrue, gl::kTrue, gl::kTrue, gl::kTrue);
++            g.UseProgram(depthWordProgram);
++            g.ActiveTexture(gl::kTexture0);
++            g.GetIntegerv(0x8069 /* TEXTURE_BINDING_2D */, &bound);
++            g.BindTexture(gl::kTexture2D, depthCopyTex);
++            g.Uniform1i(g.GetUniformLocation(depthWordProgram, "uDepth"), 0);
++            g.BindVertexArray(depthWordVao);
++            g.DrawArrays(gl::kTriangles, 0, 3);
++            g.BindVertexArray(static_cast<gl::GLuint>(vao));
++            g.BindTexture(gl::kTexture2D, static_cast<gl::GLuint>(bound));
++            g.ActiveTexture(static_cast<gl::GLenum>(active));
++            g.UseProgram(static_cast<gl::GLuint>(program));
++            g.Viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
++            g.ColorMask(mask[0] ? gl::kTrue : gl::kFalse, mask[1] ? gl::kTrue : gl::kFalse, mask[2] ? gl::kTrue : gl::kFalse,
++                        mask[3] ? gl::kTrue : gl::kFalse);
++            for (int i = 0; i < 5; ++i)
++                if (enabled[i])
++                    g.Enable(caps[i]);
++            g.BindFramebuffer(gl::kDrawFramebuffer, static_cast<gl::GLuint>(draw));
++            g.BindFramebuffer(gl::kReadFramebuffer, depthWordFbo);
++            static bool told = false;
++            if (!told)
++            {
++                told = true;
++                std::fprintf(stderr, "[renderer] depth reads (lens flares) through an RGBA8 copy (OpenGL ES)\n");
++            }
++            return read;
++        }
++#endif
+         void resolve()
+         {
+             const gl::Api &g = gl::api();
+@@ -1266,6 +1431,8 @@ void main()
                  if (*t != 0)
                      g.DeleteTextures(1, t);
              if(imageDepth)g.DeleteTextures(1,&imageDepth);
@@ -303,7 +442,7 @@ index 44c83a3..5f366a7 100644
              imageDepth=0;imageDepthWidth=imageDepthHeight=0;
              if(blendDestination)g.DeleteTextures(1,&blendDestination);
              blendDestination=0;blendDestinationWidth=blendDestinationHeight=0;
-@@ -2627,7 +2665,13 @@ void main()
+@@ -2627,7 +2794,13 @@ void main()
                      if(!gpu.imageDepth)g.GenTextures(1,&gpu.imageDepth);
                      g.BindTexture(gl::kTexture2D,gpu.imageDepth);
                      if(gpu.imageDepthWidth!=w || gpu.imageDepthHeight!=h){
@@ -317,7 +456,7 @@ index 44c83a3..5f366a7 100644
                          gpu.imageDepthWidth=w;gpu.imageDepthHeight=h;
                      }
                      g.TexParameteri(gl::kTexture2D,gl::kTextureMinFilter,gl::kNearest);
-@@ -2635,7 +2679,20 @@ void main()
+@@ -2635,7 +2808,20 @@ void main()
                      g.TexParameteri(gl::kTexture2D,gl::kTextureWrapS,gl::kClampToEdge);
                      g.TexParameteri(gl::kTexture2D,gl::kTextureWrapT,gl::kClampToEdge);
                      gpu.resolve();
@@ -338,3 +477,61 @@ index 44c83a3..5f366a7 100644
                      g.BindFramebuffer(gl::kFramebuffer,drawingTarget?gpu.auxiliary[drawingTarget].fbo:gpu.drawFbo());
                      g.Uniform1i(gpu.locImageDepthTex,1);
                      g.Uniform4fv(gpu.locImageWeights,64,processing->depthWeights.data());
+@@ -2932,6 +3118,11 @@ void main()
+             std::vector<uint32_t> pixels(static_cast<size_t>(kDepthTile) * kDepthTile);
+             g.BindBuffer(gl::kPixelPackBuffer, 0);
+             g.PixelStorei(gl::kPackAlignment, 4);
++#if defined(BOZO_GLES)
++            const gl::GLint target = gpu.depthAsColour(w, h);
++            if (target < 0)
++                tiles.clear();
++#endif
+             for (const uint64_t key : tiles)
+             {
+                 const int ty = static_cast<int>(key >> 32), tx = static_cast<int>(key & 0xffffffffu);
+@@ -2939,7 +3130,11 @@ void main()
+                 const int cw = std::min(kDepthTile, w - x0), ch = std::min(kDepthTile, h - top);
+                 if (cw <= 0 || ch <= 0)
+                     continue;
++#if defined(BOZO_GLES)
++                g.ReadPixels(x0, h - (top + ch), cw, ch, gl::kRgba, gl::kUnsignedByte, pixels.data());
++#else
+                 g.ReadPixels(x0, h - (top + ch), cw, ch, gl::kDepthStencil, gl::kUnsignedInt248, pixels.data());
++#endif
+                 std::vector<float> &tile = depth[key];
+                 tile.assign(static_cast<size_t>(kDepthTile) * kDepthTile, 1.0f); // past the edge: far
+                 for (int row = 0; row < ch; ++row) // read bottom-up, kept top-down
+@@ -2947,6 +3142,10 @@ void main()
+                         tile[static_cast<size_t>(ch - 1 - row) * kDepthTile + x] =
+                             static_cast<float>(pixels[static_cast<size_t>(row) * cw + x] >> 8) / 16777215.0f;
+             }
++#if defined(BOZO_GLES)
++            if (target >= 0)
++                g.BindFramebuffer(gl::kReadFramebuffer, static_cast<gl::GLuint>(target));
++#endif
+             std::lock_guard<std::mutex> lock(m_depthMutex);
+             m_depthTiles.swap(depth);
+             m_depthFrame = frame;
+@@ -3055,9 +3254,22 @@ void main()
+             g.BufferData(gl::kPixelPackBuffer, static_cast<gl::GLsizeiptr>(r.bytes), nullptr, gl::kStreamRead);
+         }
+         g.PixelStorei(gl::kPackAlignment, 4);
++#if defined(BOZO_GLES)
++        const gl::GLint target = gpu.depthAsColour(w, h);
++        if (target >= 0)
++        {
++            for (const Gpu::DepthRun &run : r.runs)
++                g.ReadPixels(run.tx0 * kDepthTile, h - (run.ty * kDepthTile + run.height), run.width, run.height, gl::kRgba,
++                             gl::kUnsignedByte, reinterpret_cast<void *>(static_cast<uintptr_t>(run.offset)));
++            g.BindFramebuffer(gl::kReadFramebuffer, static_cast<gl::GLuint>(target));
++        }
++        else
++            r.runs.clear();
++#else
+         for (const Gpu::DepthRun &run : r.runs)
+             g.ReadPixels(run.tx0 * kDepthTile, h - (run.ty * kDepthTile + run.height), run.width, run.height, gl::kDepthStencil,
+                          gl::kUnsignedInt248, reinterpret_cast<void *>(static_cast<uintptr_t>(run.offset)));
++#endif
+         g.BindBuffer(gl::kPixelPackBuffer, 0);
+         r.used = bytes;
+         r.width = w;
