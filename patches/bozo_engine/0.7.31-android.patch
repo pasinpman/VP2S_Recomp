@@ -6,6 +6,8 @@ BozoEngine 0.7.31: Android (OpenGL ES 3.0, arm64) support for the VP2S Android p
 - window.cpp: asks SDL for an OpenGL ES 3.0 context. panel.cpp: ImGui GLSL "#version 300 es"; no clock_cast in libc++.
 - vu0.cpp: toward-zero rounding through <cfenv> off x86 (MXCSR on x86).
 - dispatcher.cpp: _setjmp/_longjmp where __builtin_setjmp is unavailable (arm64).
+- present_gl.cpp: the depth-of-field depth copy is a depth blit on OpenGL ES (CopyTexSubImage2D copies no depth there;
+  dialogue scenes came out fully blurred).
 
 Apply after the display-pacing patch, on a fresh fetch:
   git apply -p1 --directory=external/BozoEngine patches/bozo_engine/0.7.31-android.patch
@@ -230,7 +232,7 @@ index a3424f8..82e1ad5 100644
          absent = "gl" #name;
          BOZO_GL_FUNCTIONS(BOZO_GL_LOAD)
 diff --git a/runtime/render/present_gl.cpp b/runtime/render/present_gl.cpp
-index 44c83a3..fcf6941 100644
+index 44c83a3..5f366a7 100644
 --- a/runtime/render/present_gl.cpp
 +++ b/runtime/render/present_gl.cpp
 @@ -440,7 +440,28 @@ void main()
@@ -284,3 +286,55 @@ index 44c83a3..fcf6941 100644
          gl::GLuint linkProgram(const char *vertex, const char *fragment)
          {
              const gl::Api &g = gl::api();
+@@ -537,6 +572,7 @@ void main()
+         gl::GLuint fbo = 0, colour = 0, depth = 0;
+         gl::GLuint presentTo = 0; // the framebuffer present() was called with (the window's, or a capture's own)
+         gl::GLuint imageDepth=0;
++        gl::GLuint imageDepthFbo=0; // OpenGL ES: imageDepth attached, the blit's destination
+         int imageDepthWidth=0,imageDepthHeight=0;
+         gl::GLuint blendDestination=0;   // the target before a GS-arithmetic image blend (blended in the shader)
+         int blendDestinationWidth=0,blendDestinationHeight=0;
+@@ -1266,6 +1302,8 @@ void main()
+                 if (*t != 0)
+                     g.DeleteTextures(1, t);
+             if(imageDepth)g.DeleteTextures(1,&imageDepth);
++            if(imageDepthFbo)g.DeleteFramebuffers(1,&imageDepthFbo);
++            imageDepthFbo=0;
+             imageDepth=0;imageDepthWidth=imageDepthHeight=0;
+             if(blendDestination)g.DeleteTextures(1,&blendDestination);
+             blendDestination=0;blendDestinationWidth=blendDestinationHeight=0;
+@@ -2627,7 +2665,13 @@ void main()
+                     if(!gpu.imageDepth)g.GenTextures(1,&gpu.imageDepth);
+                     g.BindTexture(gl::kTexture2D,gpu.imageDepth);
+                     if(gpu.imageDepthWidth!=w || gpu.imageDepthHeight!=h){
++#if defined(BOZO_GLES)
++                        // OpenGL ES copies no depth with CopyTexSubImage2D (only colour): the frame's depth comes by a
++                        // blit below, which needs the frame's own depth format.
++                        g.TexImage2D(gl::kTexture2D,0,gl::kDepth24Stencil8,w,h,0,gl::kDepthStencil,gl::kUnsignedInt248,nullptr);
++#else
+                         g.TexImage2D(gl::kTexture2D,0,gl::kDepthComponent24,w,h,0,gl::kDepthComponent,gl::kUnsignedInt,nullptr);
++#endif
+                         gpu.imageDepthWidth=w;gpu.imageDepthHeight=h;
+                     }
+                     g.TexParameteri(gl::kTexture2D,gl::kTextureMinFilter,gl::kNearest);
+@@ -2635,7 +2679,20 @@ void main()
+                     g.TexParameteri(gl::kTexture2D,gl::kTextureWrapS,gl::kClampToEdge);
+                     g.TexParameteri(gl::kTexture2D,gl::kTextureWrapT,gl::kClampToEdge);
+                     gpu.resolve();
++#if defined(BOZO_GLES)
++                    {
++                        if(!gpu.imageDepthFbo)g.GenFramebuffers(1,&gpu.imageDepthFbo);
++                        g.BindFramebuffer(gl::kDrawFramebuffer,gpu.imageDepthFbo);
++                        g.FramebufferTexture2D(gl::kDrawFramebuffer,gl::kDepthStencilAttachment,gl::kTexture2D,gpu.imageDepth,0);
++                        gl::GLint scissor=0;g.GetIntegerv(gl::kScissorTest,&scissor);
++                        g.Disable(gl::kScissorTest);
++                        g.BindFramebuffer(gl::kReadFramebuffer,gpu.fbo);
++                        g.BlitFramebuffer(0,0,w,h,0,0,w,h,gl::kDepthBufferBit|gl::kStencilBufferBit,gl::kNearest);
++                        if(scissor)g.Enable(gl::kScissorTest);
++                    }
++#else
+                     g.CopyTexSubImage2D(gl::kTexture2D,0,0,0,0,0,w,h);
++#endif
+                     g.BindFramebuffer(gl::kFramebuffer,drawingTarget?gpu.auxiliary[drawingTarget].fbo:gpu.drawFbo());
+                     g.Uniform1i(gpu.locImageDepthTex,1);
+                     g.Uniform4fv(gpu.locImageWeights,64,processing->depthWeights.data());
