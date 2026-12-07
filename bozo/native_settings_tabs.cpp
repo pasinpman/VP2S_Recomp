@@ -1,6 +1,7 @@
 #include "native_settings_tabs.h"
 #include "native_env.h"
 #include "native_camp_cheats.h"
+#include "native_button_prompts.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -85,7 +86,9 @@ void write(const SettingsVideo &v){
 }
 
 // A tab's rows: what each one edits, its label, help line and choices (two columns, as many lines as they take).
-enum class Field{ScreenSize,Display,Resolution,Pause,FrameRate,AntiAliasing,TextureFilter};
+enum class Field{ScreenSize,Display,Resolution,Pause,FrameRate,AntiAliasing,TextureFilter,ButtonPrompts};
+// The button prompts (native_button_prompts.h) are the port's, not the window's: kept apart from SettingsVideo.
+ButtonPrompts undoPrompts=ButtonPrompts::PlayStation;
 struct Row{Field field;std::string label,help;std::vector<std::string> choices;};
 // The page the panel shows now, built when it is (its choice count fixed until it is built again), and the sizes its
 // Resolution row lists.
@@ -117,7 +120,8 @@ void buildPage(uint32_t tab){
     }else if(tab==kGraphicsTab)
         page.rows={{Field::FrameRate,"Frame Rate","Smooth draws frames between the game frames.",{"Normal","Smooth"}},
                    {Field::AntiAliasing,"Anti-aliasing","Smooth the edges of the 3D.",{"Off","On"}},
-                   {Field::TextureFilter,"Texture Filtering","Sharper textures at a distance.",{"Off","On"}}};
+                   {Field::TextureFilter,"Texture Filtering","Sharper textures at a distance.",{"Off","On"}},
+                   {Field::ButtonPrompts,"Button Prompts","The controller buttons the game shows.",{"PlayStation","Xbox"}}};
 }
 // The choice shown for a row (0 the first). Pause When Inactive? lists Yes first.
 uint32_t choiceOf(const SettingsVideo &v,const Row &row){
@@ -129,7 +133,8 @@ uint32_t choiceOf(const SettingsVideo &v,const Row &row){
     case Field::Pause:return v.pauseInBackground?0:1;
     case Field::FrameRate:return v.smooth;
     case Field::AntiAliasing:return v.antiAliasing;
-    case Field::TextureFilter:return v.textureFilter;}
+    case Field::TextureFilter:return v.textureFilter;
+    case Field::ButtonPrompts:return buttonPrompts()==ButtonPrompts::Xbox?1:0;}
     return 0;
 }
 void choose(SettingsVideo &v,const Row &row,uint32_t choice){
@@ -141,7 +146,8 @@ void choose(SettingsVideo &v,const Row &row,uint32_t choice){
     case Field::Pause:v.pauseInBackground=choice==0;break;
     case Field::FrameRate:v.smooth=choice==1;break;
     case Field::AntiAliasing:v.antiAliasing=choice==1;break;
-    case Field::TextureFilter:v.textureFilter=choice==1;break;}
+    case Field::TextureFilter:v.textureFilter=choice==1;break;
+    case Field::ButtonPrompts:{const auto s=choice==1?ButtonPrompts::Xbox:ButtonPrompts::PlayStation;if(s!=buttonPrompts())setButtonPrompts(s);break;}}
 }
 // A tab's Default: the engine's defaults for that tab's settings, the other tab's kept.
 SettingsVideo defaults(SettingsVideo v,uint32_t tab){
@@ -238,7 +244,7 @@ std::optional<bool> nativeSettingsTabsInstruction(R5900Context *c,Runtime *rt,ui
         return false;
     case 0x495ca0:{  // `sw v1, 0x2088(a0)`: the tab's sub-list is variant tab + 6; Video and Graphics take the Game tab's (7).
         const uint32_t tab=word(rt,reg(17)+0x1c);
-        if(windowTab(tab)){undoTo=current();set(3,7);return false;}
+        if(windowTab(tab)){undoTo=current();undoPrompts=buttonPrompts();set(3,7);return false;}
         return tab==kQuitTab;  // Quit: no sub-list
     }
     case 0x495ca8:return word(rt,reg(17)+0x1c)==kQuitTab;   // no list change for Quit
@@ -249,7 +255,10 @@ std::optional<bool> nativeSettingsTabsInstruction(R5900Context *c,Runtime *rt,ui
         // State 8 (Undo answered Yes) / 10 (Default answered Yes): the tab's own restore. v1 0 takes none of the game's;
         // the panel is then rebuilt (497140 with 0) and state 3 shows the sub-list again.
         const uint32_t tab=word(rt,reg(17)+0x1c);
-        if(windowTab(tab)){write(pc==0x496028?undoTo:defaults(current(),tab));set(3,0);return true;}
+        if(windowTab(tab)){
+            write(pc==0x496028?undoTo:defaults(current(),tab));
+            if(tab==kGraphicsTab){const auto s=pc==0x496028?undoPrompts:ButtonPrompts::PlayStation;if(s!=buttonPrompts())setButtonPrompts(s);}
+            set(3,0);return true;}
         if(tab==kQuitTab && pc==0x496028){quit();set(3,0);return true;}
         return false;
     }

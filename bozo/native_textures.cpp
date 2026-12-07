@@ -5,6 +5,7 @@
 #include "native_picture_source.h"
 #include "native_scene.h"
 #include "native_assets.h"
+#include "native_button_prompts.h"
 #include "bozo/ee/dispatcher.h"
 #include <algorithm>
 #include <chrono>
@@ -28,9 +29,10 @@ template<class T>T read(Runtime *rt,uint32_t at){T value;std::memcpy(&value,reco
 }
 std::shared_ptr<const bozo::render::Texture> NativeTextureAsset::picture(unsigned csa)const{
     if(csa>15)throw std::runtime_error("native texture palette part outside range");
-    std::lock_guard lock(picturesLock);if(pictures[csa])return pictures[csa];
+    const bool xbox=buttonPrompts()==ButtonPrompts::Xbox && xboxPromptImage(key.tag,key.index);
+    std::lock_guard lock(picturesLock);auto &slot=xbox?xboxPictures[csa]:pictures[csa];if(slot)return slot;
     auto result=std::make_shared<bozo::render::Texture>();result->width=width;result->height=height;
-    result->key=(identity<<4)|csa;result->version=identity;
+    result->key=((identity<<4)|csa)^(xbox?1ull<<63:0);result->version=identity;
     result->rgba.resize(size_t(width)*height);
     for(size_t i=0;i<result->rgba.size();++i){
         uint32_t value;
@@ -40,7 +42,8 @@ std::shared_ptr<const bozo::render::Texture> NativeTextureAsset::picture(unsigne
         // it here so partial coverage is scaled once, at presentation.
         result->rgba[i]=value;
     }
-    pictures[csa]=result;notePicture(result,PictureSource{.kind=PictureSource::Kind::Asset,.asset=key,.part=csa});return result;
+    if(xbox)drawXboxPrompts(key.tag,key.index,width,height,result->rgba);
+    slot=result;notePicture(result,PictureSource{.kind=PictureSource::Kind::Asset,.asset=key,.part=csa});return result;
 }
 NativeTextures::NativeTextures(std::filesystem::path directory,std::filesystem::path manifest):root(directory),store(std::make_shared<const AssetPack>(std::move(directory))){
     if(manifest.empty())return; // Synthetic tests may deliberately have no source.
