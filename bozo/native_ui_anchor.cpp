@@ -30,6 +30,14 @@ std::vector<UiPlace> UiAnchors::shifts(const std::vector<UiBox> &input,float gam
     std::vector<UiBox> cluster(boxes.size());
     for(size_t i=0;i<boxes.size();++i)if(!boxes[i].empty()){auto &c=cluster[root(i)];c.add(boxes[i].x0,boxes[i].y0);c.add(boxes[i].x1,boxes[i].y1);}
     for(size_t r=0;r<boxes.size();++r){if(root(r)!=r || cluster[r].empty())continue;const auto &c=cluster[r];
+        // A backdrop drawn in strips (the battle's black-out before a tutorial window: 64-pixel columns side by side, user
+        // 2026-12-06 "a large black box in the middle of the screen ... whenever a text box was popping up"): pieces that
+        // each reach the cluster's full height, together from edge to edge, are stretched as one backdrop.
+        if(c.x0-origin<=gameWidth*0.02f && c.x1-origin>=gameWidth*0.98f && c.y1-c.y0>=gameWidth*0.5f){
+            bool columns=true;
+            for(size_t i=0;i<boxes.size() && columns;++i)if(!boxes[i].empty() && root(i)==r && boxes[i].y1-boxes[i].y0<(c.y1-c.y0)*0.9f)columns=false;
+            if(columns){for(size_t i=0;i<boxes.size();++i)if(!boxes[i].empty() && root(i)==r)out[i].scale=displayWidth/gameWidth;continue;}
+        }
         // A cluster already placed this frame that it overlaps most decides; else its own place:
         // in frame pixels, starting in the left 12 % (centre left of 40 %) or ending in the right 12 % (centre right of 60 %).
         float shift=0,best=0;bool placed=false;
