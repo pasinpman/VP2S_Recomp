@@ -31,7 +31,20 @@ add_compile_options(-fsigned-char)
 include("${VP2S_ROOT}/cmake/bozo_engine_fetch.cmake")
 set(BOZO_APP ON CACHE BOOL "" FORCE)
 set(BOZO_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
-set(BOZO_REQUIRE_FFMPEG OFF CACHE BOOL "" FORCE)
+# Movies: a static FFmpeg (libavcodec + libavutil with the mpeg2video decoder) per ABI, made by
+# tools/android_ffmpeg.sh into C:/Android/ffmpeg/<abi> (VP2S_FFMPEG_ROOT overrides). Without it the game
+# stops at its first movie. The paths are set directly because the NDK toolchain confines find_library
+# to its sysroot.
+set(VP2S_FFMPEG_ROOT "C:/Android/ffmpeg/${ANDROID_ABI}" CACHE PATH "Android FFmpeg (include/, lib/) for this ABI")
+if(EXISTS "${VP2S_FFMPEG_ROOT}/lib/libavcodec.a" AND EXISTS "${VP2S_FFMPEG_ROOT}/lib/libavutil.a")
+  set(BOZO_FFMPEG_ROOT "${VP2S_FFMPEG_ROOT}" CACHE PATH "" FORCE)
+  set(BOZO_AVCODEC "${VP2S_FFMPEG_ROOT}/lib/libavcodec.a" CACHE FILEPATH "" FORCE)
+  set(BOZO_AVUTIL "${VP2S_FFMPEG_ROOT}/lib/libavutil.a" CACHE FILEPATH "" FORCE)
+  set(BOZO_REQUIRE_FFMPEG ON CACHE BOOL "" FORCE)
+else()
+  message(WARNING "No Android FFmpeg in ${VP2S_FFMPEG_ROOT}: the game will stop at its first movie")
+  set(BOZO_REQUIRE_FFMPEG OFF CACHE BOOL "" FORCE)
+endif()
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
 add_subdirectory("${bozo_engine_tree}" engine EXCLUDE_FROM_ALL)
 

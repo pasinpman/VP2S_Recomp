@@ -20,6 +20,7 @@ Prerequisites: a finished desktop build (`vp2_bozo.py --stage build`), the Andro
 CMake 4.1.2, JDK 17+.
 
 ```
+bash tools/android_ffmpeg.sh arm64-v8a                # once per ABI: static FFmpeg 9.1 (MPEG-2 only) for the movies
 python tools/vp2_android.py build --abi arm64-v8a      # or x86_64 for the emulator
 python tools/vp2_android.py apk   --abi arm64-v8a
 python tools/vp2_android.py install
@@ -32,11 +33,14 @@ python tools/vp2_android.py run
 
 ## Not done yet
 
-- FFmpeg for Android (movies play without pictures).
 - Touch controls (a Bluetooth or USB controller works through SDL's gamepad support).
 - On-device setup from the disc alone (the data still comes from the PC pipeline).
 
 ## Status (2026-12-07)
+
+On an AYN Odin 3 (Android 15, Adreno 830) the game boots, plays its movies and music at 60 fps and takes an
+Xbox controller. Logcat on that device drops info-level app logs; put `PS2X_LOG_FILE=<path>` in `files/env.txt`
+to get the runner's log as a file.
 
 Both ABIs boot to the first screen (screen-size prompt) at 60 fps with sound on the Android 15 emulator: x86_64
 natively, arm64-v8a through the emulator's ARM translation. Not yet tried on a phone.
