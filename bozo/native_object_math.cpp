@@ -1,4 +1,5 @@
 #include "native_object_math.h"
+#include "native_simd.h"
 #include "bozo/ops_vu0.h"
 #include <bit>
 #include <algorithm>

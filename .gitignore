@@ -19,3 +19,10 @@ build_*_pipeline.log
 # The BozoEngine release cmake/bozo_engine.json pins (cmake/bozo_engine_fetch.cmake)
 /external/BozoEngine/
 /external/.BozoEngine-unpack/
+
+# Android: local SDK path, Gradle output, the cross-compiled runner (built from game code: never commit)
+/android/local.properties
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/app/jniLibs/

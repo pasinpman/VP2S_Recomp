@@ -7,7 +7,7 @@
 #include "bozo/ee/dispatcher.h"
 #include "bozo/ops_fpu.h"
 #include <atomic>
-#include <x86intrin.h>
+#include "native_simd.h"
 #include <condition_variable>
 #include <exception>
 #include <functional>
@@ -513,7 +513,7 @@ public:
         generation.fetch_add(1);   // sequentially consistent: publishes the job, and orders against `sleeping` (loop)
         if(sleeping.load()){std::lock_guard l(lock);wake.notify_all();}
         work(fn,n);
-        for(unsigned spin=0;active.load()!=0;++spin){if(spin<4096)_mm_pause();else std::this_thread::yield();}
+        for(unsigned spin=0;active.load()!=0;++spin){if(spin<4096)vp2s::cpuRelax();else std::this_thread::yield();}
         job=nullptr;}
 private:
     MeshWorkers(){
@@ -528,7 +528,7 @@ private:
     static constexpr uint64_t kSpinCycles=400000;   // ~0.1 ms of time-stamp counter
     void loop(){uint64_t seen=0;
         for(;;){
-            for(const auto start=__rdtsc();generation.load()==seen && __rdtsc()-start<kSpinCycles;)_mm_pause();
+            for(const auto start=vp2s::cycleCount();generation.load()==seen && vp2s::cycleCount()-start<kSpinCycles;)vp2s::cpuRelax();
             if(generation.load()==seen){std::unique_lock l(lock);++sleeping;wake.wait(l,[&]{return generation.load()!=seen;});--sleeping;}
             seen=generation.load();work(*job,total);active.fetch_sub(1);}}
     std::vector<std::thread> threads;std::mutex lock;std::condition_variable wake;

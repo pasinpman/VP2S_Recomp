@@ -1,0 +1,41 @@
+// The Android app: SDL3's activity (org.libsdl.app, vendored from SDL 3.4.20) around libmain.so, the runner that
+// tools/vp2_android.py cross-compiles into app/jniLibs/<abi>/. No game data is packaged: the player's own files go in
+// the app's folder on the device (see android/README.md).
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace = 'com.vp2s.silmeria'
+    compileSdk = 36
+    defaultConfig {
+        applicationId = 'com.vp2s.silmeria'
+        minSdk = 29
+        targetSdk = 35
+        versionCode = 1
+        versionName = '0.1'
+    }
+    buildTypes {
+        debug {
+            debuggable = true
+        }
+    }
+    sourceSets {
+        main {
+            jniLibs.srcDirs = ['jniLibs']
+        }
+    }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+            keepDebugSymbols += ['**/libmain.so']
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    lint {
+        abortOnError = false
+    }
+}

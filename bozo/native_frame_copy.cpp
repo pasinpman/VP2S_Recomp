@@ -4,7 +4,7 @@
 #include "bozo/render/renderer.h"
 #include <cstring>
 #include <format>
-#include <immintrin.h>
+#include "native_simd.h"
 #include <cmath>
 namespace vp2s {
 namespace {

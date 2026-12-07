@@ -3,7 +3,7 @@
 #include "bozo/ee/dispatcher.h"
 #include "bozo/render/renderer.h"
 #include <cstring>
-#include <immintrin.h>
+#include "native_simd.h"
 #include <format>
 namespace vp2s {namespace {
 template<class T>T value(Runtime *rt,uint32_t at){T v;std::memcpy(&v,rt->memory.hostPointer(at,sizeof(T)),sizeof(T));return v;}

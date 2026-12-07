@@ -38,8 +38,10 @@ std::shared_ptr<const bozo::render::Texture> NativeGlyphFont::picture(uint32_t g
 NativeGlyphs::NativeGlyphs(std::filesystem::path directory):root(std::move(directory)){
     if(root.empty())return;
     std::ifstream input(root/"manifest.txt");std::string line;
-    if(!std::getline(input,line) || line!="VPGFM1")throw std::runtime_error("native glyph manifest unavailable/version mismatch");
-    while(std::getline(input,line)){
+    // A manifest written on Windows ends its lines CRLF: drop the CR where text mode does not (Android).
+    const auto next=[&]{if(!std::getline(input,line))return false;if(!line.empty() && line.back()=='\r')line.pop_back();return true;};
+    if(!next() || line!="VPGFM1")throw std::runtime_error("native glyph manifest unavailable/version mismatch");
+    while(next()){
         if(line.empty())continue;std::istringstream row(line);GlyphFontKey key;std::string name,extra;
         if(!(row>>std::hex>>key.disc>>key.part>>key.offset>>name) || row>>extra || name.size()!=46 ||
            name.substr(0,2)!="g_" || name.substr(42)!=".vpg" || name.find_first_not_of("0123456789abcdef",2)<42 ||

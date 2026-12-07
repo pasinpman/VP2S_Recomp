@@ -1,4 +1,5 @@
 #include "native_cast.h"
+#include "native_simd.h"
 #include "native_env.h"
 #include "native_math.h"
 #include "native_object_math.h"

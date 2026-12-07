@@ -7,7 +7,7 @@
 #include <bit>
 #include <algorithm>
 #include <cmath>
-#include <immintrin.h>
+#include "native_simd.h"
 #include <stdexcept>
 namespace vp2s {
 namespace {

@@ -1,0 +1,286 @@
+BozoEngine 0.7.31: Android (OpenGL ES 3.0, arm64) support for the VP2S Android port (2026-12-07).
+
+- gl.h / gl.cpp: BOZO_GLES on __ANDROID__; glClearDepth maps to glClearDepthf.
+- present_gl.cpp: shaders are rewritten to "#version 300 es" with default precisions; noperspective asks for
+  GL_NV_shader_noperspective_interpolation and is dropped if the driver refuses it.
+- window.cpp: asks SDL for an OpenGL ES 3.0 context. panel.cpp: ImGui GLSL "#version 300 es"; no clock_cast in libc++.
+- vu0.cpp: toward-zero rounding through <cfenv> off x86 (MXCSR on x86).
+- dispatcher.cpp: _setjmp/_longjmp where __builtin_setjmp is unavailable (arm64).
+
+Apply after the display-pacing patch, on a fresh fetch:
+  git apply -p1 --directory=external/BozoEngine patches/bozo_engine/0.7.31-android.patch
+
+diff --git a/runtime/app/panel.cpp b/runtime/app/panel.cpp
+index 8dbc919..fb48741 100644
+--- a/runtime/app/panel.cpp
++++ b/runtime/app/panel.cpp
+@@ -20,6 +20,12 @@
+ 
+ #include <SDL3/SDL.h>
+ 
++#if defined(BOZO_GLES)
++static constexpr const char *kImGuiGlsl = "#version 300 es";
++#else
++static constexpr const char *kImGuiGlsl = "#version 330";
++#endif
++
+ #include "imgui.h"
+ #include "imgui_impl_opengl3.h"
+ #include "imgui_impl_sdl3.h"
+@@ -112,7 +118,7 @@ namespace bozo::app
+         ImGuiStyle &style = ImGui::GetStyle();
+         style.ScaleAllSizes(scale);
+         style.FontScaleDpi = scale;
+-        if (!ImGui_ImplSDL3_InitForOpenGL(window, glContext) || !ImGui_ImplOpenGL3_Init("#version 330"))
++        if (!ImGui_ImplSDL3_InitForOpenGL(window, glContext) || !ImGui_ImplOpenGL3_Init(kImGuiGlsl))
+         {
+             std::fprintf(stderr, "[panel] ImGui's SDL3 / OpenGL 3 backends could not start: no settings window\n");
+             ImGui::DestroyContext();
+@@ -298,7 +304,13 @@ namespace bozo::app
+         const auto written = std::filesystem::last_write_time(path, ec);
+         if (ec)
+             return "Slot " + std::to_string(slot) + ": empty";
++#if defined(_LIBCPP_VERSION)
++        // libc++ (Android's NDK) has no clock_cast: the same instant through both clocks' now.
++        const auto system = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
++            std::chrono::system_clock::now() + (written - std::filesystem::file_time_type::clock::now()));
++#else
+         const auto system = std::chrono::clock_cast<std::chrono::system_clock>(written);
++#endif
+         const std::time_t t = std::chrono::system_clock::to_time_t(system);
+         char when[32] = "";
+         if (const std::tm *local = std::localtime(&t))
+diff --git a/runtime/app/window.cpp b/runtime/app/window.cpp
+index bd740c8..f3a9171 100644
+--- a/runtime/app/window.cpp
++++ b/runtime/app/window.cpp
+@@ -260,9 +260,15 @@ namespace bozo::app
+             std::fprintf(stderr, "[window] SDL_Init: %s\n", SDL_GetError());
+             return 3;
+         }
++#if defined(BOZO_GLES)
++        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
++        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
++        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
++#else
+         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+         SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
++#endif
+         SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+         SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+         // With the video settings (video.ini) the window opens as a window at their size, then takes their mode.
+diff --git a/runtime/ee/dispatcher.cpp b/runtime/ee/dispatcher.cpp
+index 7ba95cf..0dde843 100644
+--- a/runtime/ee/dispatcher.cpp
++++ b/runtime/ee/dispatcher.cpp
+@@ -6,6 +6,21 @@
+ #include <cstring>
+ #include <format>
+ 
++// The stop jump: GCC/Clang's __builtin_setjmp where the target has it (x86), else the C library's _setjmp (arm64:
++// Android). stopJump_ points at the buffer either way.
++#if defined(__x86_64__) || defined(__i386__)
++#define BOZO_STOP_BUFFER(name) void *name[5]
++#define BOZO_STOP_SET(name) __builtin_setjmp(name)
++#define BOZO_STOP_POINTER(name) (name)
++#define BOZO_STOP_JUMP(pointer) __builtin_longjmp(pointer, 1)
++#else
++#include <csetjmp>
++#define BOZO_STOP_BUFFER(name) std::jmp_buf name
++#define BOZO_STOP_SET(name) _setjmp(name)
++#define BOZO_STOP_POINTER(name) reinterpret_cast<void **>(&name)
++#define BOZO_STOP_JUMP(pointer) _longjmp(*reinterpret_cast<std::jmp_buf *>(pointer), 1)
++#endif
++
+ namespace bozo::ee
+ {
+     namespace
+@@ -245,7 +260,7 @@ namespace bozo::ee
+         ctx->pc = pc;
+         ++stops;
+         if (stopJump_)
+-            __builtin_longjmp(stopJump_, 1);
++            BOZO_STOP_JUMP(stopJump_);
+         throw StopGuest{};
+     }
+ 
+@@ -804,13 +819,13 @@ namespace bozo::ee
+     // before the __builtin_setjmp and not changed since: this and ctx).
+     __attribute__((noinline)) bool Dispatcher::enterCatchingStops(R5900Context *ctx)
+     {
+-        void *buf[5];
+-        if (__builtin_setjmp(buf))
++        BOZO_STOP_BUFFER(buf);
++        if (BOZO_STOP_SET(buf))
+         {
+             stopJump_ = nullptr;
+             return false;
+         }
+-        stopJump_ = buf;
++        stopJump_ = BOZO_STOP_POINTER(buf);
+         struct Clear // an exception passing through (a host ending the run) leaves no jump target behind
+         {
+             void **&p;
+diff --git a/runtime/include/bozo/render/gl.h b/runtime/include/bozo/render/gl.h
+index 111425c..d5097ff 100644
+--- a/runtime/include/bozo/render/gl.h
++++ b/runtime/include/bozo/render/gl.h
+@@ -9,6 +9,12 @@
+ #include <cstddef>
+ #include <cstdint>
+ 
++// BOZO_GLES: OpenGL ES 3.0+ (Android): the same table, glClearDepthf in place of glClearDepth, shaders rewritten to
++// GLSL ES 3.00 at compile time (present_gl.cpp, glesShaderSource).
++#if defined(__ANDROID__) && !defined(BOZO_GLES)
++#define BOZO_GLES 1
++#endif
++
+ #if defined(_WIN32) && !defined(_WIN64)
+ #define BOZO_GL_CALL __stdcall
+ #else
+@@ -25,6 +31,11 @@ namespace bozo::render::gl
+     using GLbitfield = unsigned int;
+     using GLfloat = float;
+     using GLdouble = double;
++#if defined(BOZO_GLES)
++    using GLclearDepth = float; // glClearDepthf
++#else
++    using GLclearDepth = double;
++#endif
+     using GLchar = char;
+     using GLubyte = unsigned char;
+     using GLintptr = std::ptrdiff_t;
+@@ -78,7 +89,7 @@ namespace bozo::render::gl
+     X(const GLubyte *, GetString, (GLenum name))                                                                       \
+     X(void, Viewport, (GLint x, GLint y, GLsizei width, GLsizei height))                                               \
+     X(void, ClearColor, (GLfloat r, GLfloat g, GLfloat b, GLfloat a))                                                  \
+-    X(void, ClearDepth, (GLdouble depth))                                                                              \
++    X(void, ClearDepth, (GLclearDepth depth))                                                                              \
+     X(void, ClearStencil, (GLint s))                                                                                   \
+     X(void, Clear, (GLbitfield mask))                                                                                  \
+     X(void, Enable, (GLenum cap))                                                                                      \
+diff --git a/runtime/libs/vu0.cpp b/runtime/libs/vu0.cpp
+index 0e8a6b1..6c2c09f 100644
+--- a/runtime/libs/vu0.cpp
++++ b/runtime/libs/vu0.cpp
+@@ -12,7 +12,10 @@
+ #include "bozo/libs/libraries.h"
+ 
+ #include <cfenv>
++#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+ #include <xmmintrin.h>
++#define BOZO_VU0_MXCSR 1
++#endif
+ #include <cmath>
+ #include <cstring>
+ 
+@@ -25,12 +28,22 @@ namespace bozo::libs
+         // The host's float arithmetic is SSE's (x86-64): its rounding control, MXCSR bits 13-14 (11: toward zero), set
+         // directly. std::fesetround did the same plus the x87 control word, through the C runtime's calls: ~2% of the
+         // game thread in a 1P match (a few thousand programs a frame).
++        // Elsewhere (arm64: FPCR.RMode) through <cfenv>.
++#if defined(BOZO_VU0_MXCSR)
+         struct TowardZero
+         {
+             unsigned saved = _mm_getcsr();
+             TowardZero() { _mm_setcsr(saved | 0x6000u); }
+             ~TowardZero() { _mm_setcsr(saved); }
+         };
++#else
++        struct TowardZero
++        {
++            int saved = std::fegetround();
++            TowardZero() { std::fesetround(FE_TOWARDZERO); }
++            ~TowardZero() { std::fesetround(saved); }
++        };
++#endif
+ 
+         uint32_t bits(float f)
+         {
+diff --git a/runtime/render/gl.cpp b/runtime/render/gl.cpp
+index a3424f8..82e1ad5 100644
+--- a/runtime/render/gl.cpp
++++ b/runtime/render/gl.cpp
+@@ -17,12 +17,25 @@ namespace bozo::render::gl
+     const Api &api() { return g_api; }
+     bool loaded() { return g_loaded; }
+ 
++    namespace
++    {
++        // OpenGL ES names the few functions it changed: glClearDepthf.
++        const char *entryName(const char *name)
++        {
++#if defined(BOZO_GLES)
++            if (std::string(name) == "glClearDepth")
++                return "glClearDepthf";
++#endif
++            return name;
++        }
++    }
++
+     bool load(ProcLoader getProc, const char **missing)
+     {
+         Api table;
+         const char *absent = nullptr;
+ #define BOZO_GL_LOAD(ret, name, args)                                                                                  \
+-    table.name = reinterpret_cast<ret(BOZO_GL_CALL *) args>(getProc("gl" #name));                                     \
++    table.name = reinterpret_cast<ret(BOZO_GL_CALL *) args>(getProc(entryName("gl" #name)));                                     \
+     if (!table.name && !absent)                                                                                        \
+         absent = "gl" #name;
+         BOZO_GL_FUNCTIONS(BOZO_GL_LOAD)
+diff --git a/runtime/render/present_gl.cpp b/runtime/render/present_gl.cpp
+index 44c83a3..fcf6941 100644
+--- a/runtime/render/present_gl.cpp
++++ b/runtime/render/present_gl.cpp
+@@ -440,7 +440,28 @@ void main()
+             Replace,       // ONE, ZERO: the frame as it is, its alpha ignored
+         };
+ 
+-        gl::GLuint compileShader(gl::GLenum type, const char *source)
++#if defined(BOZO_GLES)
++        // The desktop GLSL 3.30 sources as GLSL ES 3.00: the version line, default precisions, and noperspective through
++        // GL_NV_shader_noperspective_interpolation (Adreno, Mali), or dropped where the driver lacks it (colours then
++        // interpolate in perspective: close, not exact).
++        std::string glesShaderSource(const char *source, bool noPerspective)
++        {
++            std::string s(source);
++            const std::string desktop = "#version 330";
++            if (s.compare(0, desktop.size(), desktop) == 0)
++                s.erase(0, desktop.size());
++            std::string head = "#version 300 es";
++            if (noPerspective && s.find("noperspective") != std::string::npos)
++                head += "\n#extension GL_NV_shader_noperspective_interpolation : require";
++            head += "\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;";
++            if (!noPerspective)
++                for (size_t at; (at = s.find("noperspective ")) != std::string::npos;)
++                    s.erase(at, 14);
++            return head + s;
++        }
++#endif
++
++        gl::GLuint compileShaderSource(gl::GLenum type, const char *source)
+         {
+             const gl::Api &g = gl::api();
+             const gl::GLuint shader = g.CreateShader(type);
+@@ -459,6 +480,20 @@ void main()
+             return shader;
+         }
+ 
++        gl::GLuint compileShader(gl::GLenum type, const char *source)
++        {
++#if defined(BOZO_GLES)
++            const std::string exact = glesShaderSource(source, true);
++            if (const gl::GLuint shader = compileShaderSource(type, exact.c_str()))
++                return shader;
++            std::fprintf(stderr, "[renderer] retrying without noperspective\n");
++            const std::string plain = glesShaderSource(source, false);
++            return compileShaderSource(type, plain.c_str());
++#else
++            return compileShaderSource(type, source);
++#endif
++        }
++
+         gl::GLuint linkProgram(const char *vertex, const char *fragment)
+         {
+             const gl::Api &g = gl::api();

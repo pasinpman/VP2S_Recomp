@@ -1,4 +1,5 @@
 #include "native_frustum.h"
+#include "native_simd.h"
 #include "native_scene.h"
 #include "native_widescreen.h"
 #include <algorithm>

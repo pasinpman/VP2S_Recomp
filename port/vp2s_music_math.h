@@ -9,7 +9,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
-#include <immintrin.h>
+#include "../bozo/native_simd.h"
 namespace vp2s::music {
 using Vector = __m128;
 using Block = std::array<Vector, 256>;

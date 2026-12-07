@@ -5,7 +5,7 @@
 #include "bozo/render/renderer.h"
 #include <cstring>
 #include <cmath>
-#include <immintrin.h>
+#include "native_simd.h"
 namespace vp2s {namespace {
 struct PreserveFp{unsigned state=_mm_getcsr();~PreserveFp(){_mm_setcsr(state);}};
 template<class T>T value(Runtime *rt,uint32_t at){T v;std::memcpy(&v,rt->memory.hostPointer(at,sizeof(T)),sizeof(T));return v;}

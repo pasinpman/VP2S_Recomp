@@ -4,7 +4,7 @@
 #include "bozo/ee/dispatcher.h"
 #include <bit>
 #include <unordered_map>
-#include <x86intrin.h>
+#include "native_simd.h"
 #include "bozo/host/free_host.h"
 #include "bozo/port.h"
 #include "vp2_bozo_images.h"
@@ -97,6 +97,22 @@
 #include <iterator>
 #include <stdexcept>
 #include <set>
+#include <string>
+#if defined(__ANDROID__)
+#include <SDL3/SDL_main.h> // main is SDL_main, called by SDLActivity
+#endif
+// The generated images' folder (main.elf, the modules; its parent and grandparent hold the meshes, glyphs, textures
+// and music tables): built in (VP2S_BOZO_IMAGES), or VP2S_BOZO_IMAGES_DIR at run time (Android: the app's data folder).
+#ifdef VP2S_BOZO_IMAGES
+static constexpr const char *kVp2sBozoImagesBuilt=VP2S_BOZO_IMAGES;
+#undef VP2S_BOZO_IMAGES
+#else
+static constexpr const char *kVp2sBozoImagesBuilt="";
+#endif
+static const char *vp2sBozoImages(){
+    static const std::string dir=[]{const char *e=std::getenv("VP2S_BOZO_IMAGES_DIR");return std::string(e && *e?e:kVp2sBozoImagesBuilt);}();
+    return dir.c_str();}
+#define VP2S_BOZO_IMAGES vp2sBozoImages()
 
 namespace {
 // A textured draw. The renderer keeps one GPU copy per material TEX0 (a port gives each texture its own); VP2S's draws
@@ -1491,8 +1507,8 @@ void siteAudit(Runtime *rt,const std::string &spec){
 }
 bool dispatchNativeInstruction(uint8_t *ram,R5900Context *ctx,Runtime *rt,uint32_t pc) {
     if(!siteCounts.path)return dispatchNativeInstructionTimed(ram,ctx,rt,pc);
-    const auto start=__rdtsc();const bool handled=dispatchNativeInstructionTimed(ram,ctx,rt,pc);
-    auto &s=siteCounts.sites[pc];++s.first;s.second+=__rdtsc()-start;return handled;
+    const auto start=vp2s::cycleCount();const bool handled=dispatchNativeInstructionTimed(ram,ctx,rt,pc);
+    auto &s=siteCounts.sites[pc];++s.first;s.second+=vp2s::cycleCount()-start;return handled;
 }
 bool dispatchNativeInstructionTimed(uint8_t *ram,R5900Context *ctx,Runtime *rt,uint32_t pc) {
     try {
@@ -1616,6 +1632,16 @@ struct SamplingProfiler{
 }
 #endif
 int main(int argc,char **argv) {
+#if defined(__ANDROID__)
+    // SilmeriaActivity passes its folders as --env NAME=VALUE, set before anything reads them (an environment the
+    // Java side sets is not seen by code running under ARM translation on an x86 emulator).
+    std::vector<char *> kept{argv[0]};
+    for(int i=1;i<argc;++i){
+        if(std::string_view(argv[i])=="--env" && i+1<argc){const std::string pair=argv[++i];const auto eq=pair.find('=');
+            if(eq!=std::string::npos)setenv(pair.substr(0,eq).c_str(),pair.substr(eq+1).c_str(),1);}
+        else kept.push_back(argv[i]);}
+    argc=int(kept.size());kept.push_back(nullptr);argv=kept.data();
+#endif
     bozo::host::FreeOptions options;
     options.elf=std::string(VP2S_BOZO_IMAGES)+"/main.elf";
     options.frames=1; options.stallFields=120; options.printGameOutput=true;
@@ -2021,7 +2047,11 @@ int main(int argc,char **argv) {
                 if(!last.empty())ImGui::TextUnformatted(last.c_str());
             });
             bozo::app::WindowOptions window;
+#ifdef _WIN32
             if(!VP2S_ENV("PS2X_FRAME_STATS"))_putenv("PS2X_FRAME_STATS=1");   // the game's per-frame work in the log too (cheap)
+#else
+            if(!VP2S_ENV("PS2X_FRAME_STATS"))setenv("PS2X_FRAME_STATS","1",0);
+#endif
             window.title="Valkyrie Profile 2: Silmeria";window.aspect=4.0f/3.0f;window.stats=true;   // every 2 s in the log: frame and present rates (a player's slowdowns are then on record; VP2S_WINDOW_STATS no longer needed)
             window.hidden=hiddenWindow;window.captureScene=hiddenWindow;
             // The player's video.ini (size, mode, frame rate, filtering...), applied as the window opens and changed live by

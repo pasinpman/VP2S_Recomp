@@ -404,7 +404,7 @@ void NativeScene::visibilitySphere(Runtime *rt,uint32_t stack,uint32_t object,ui
     catch(const std::runtime_error &e){
         float v[4];std::memcpy(v,&sphere,16);
         throw std::runtime_error(std::format("{} (object {:x}, sphere {:x} = {} {} {} r {}, camera {:x}, clip z column {} {} {} {})",e.what(),object,source,v[0],v[1],v[2],v[3],
-            inputs.camera,clip[0][2],clip[1][2],clip[2][2],clip[3][2]));
+            inputs.camera,float(clip[0][2]),float(clip[1][2]),float(clip[2][2]),float(clip[3][2])));
     }
     result.object=object;result.source=source;
     visibilityInputs.at(stack).sphere=std::move(result);
