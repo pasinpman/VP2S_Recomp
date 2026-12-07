@@ -33,10 +33,18 @@ std::vector<UiPlace> UiAnchors::shifts(const std::vector<UiBox> &input,float gam
         // A backdrop drawn in strips (the battle's black-out before a tutorial window: 64-pixel columns side by side, user
         // 2026-12-06 "a large black box in the middle of the screen ... whenever a text box was popping up"): pieces that
         // each reach the cluster's full height, together from edge to edge, are stretched as one backdrop.
+        // The tutorial's spotlight (user 2026-12-07, "when the tutorial was spotlighting something") draws the same strips
+        // plus a lit piece around the thing it points at: the strips stretch, the other pieces keep their place.
         if(c.x0-origin<=gameWidth*0.02f && c.x1-origin>=gameWidth*0.98f && c.y1-c.y0>=gameWidth*0.5f){
-            bool columns=true;
-            for(size_t i=0;i<boxes.size() && columns;++i)if(!boxes[i].empty() && root(i)==r && boxes[i].y1-boxes[i].y0<(c.y1-c.y0)*0.9f)columns=false;
-            if(columns){for(size_t i=0;i<boxes.size();++i)if(!boxes[i].empty() && root(i)==r)out[i].scale=displayWidth/gameWidth;continue;}
+            const auto column=[&](size_t i){return !boxes[i].empty() && root(i)==r && boxes[i].y1-boxes[i].y0>=(c.y1-c.y0)*0.9f;};
+            UiBox strips;
+            for(size_t i=0;i<boxes.size();++i)if(column(i)){strips.add(boxes[i].x0,boxes[i].y0);strips.add(boxes[i].x1,boxes[i].y1);}
+            if(!strips.empty() && strips.x0-origin<=gameWidth*0.02f && strips.x1-origin>=gameWidth*0.98f){
+                for(size_t i=0;i<boxes.size();++i)if(column(i)){out[i].scale=displayWidth/gameWidth;boxes[i]={};}
+                bool rest=false;
+                for(size_t i=0;i<boxes.size();++i)if(!boxes[i].empty() && root(i)==r)rest=true;
+                if(!rest)continue;
+            }
         }
         // A cluster already placed this frame that it overlaps most decides; else its own place:
         // in frame pixels, starting in the left 12 % (centre left of 40 %) or ending in the right 12 % (centre right of 60 %).
