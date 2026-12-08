@@ -641,6 +641,54 @@ index 7ba95cf..8fdf692 100644
          struct Clear // an exception passing through (a host ending the run) leaves no jump target behind
          {
              void **&p;
+diff --git a/runtime/host/free_host.cpp b/runtime/host/free_host.cpp
+index 5ed54f8..660b207 100644
+--- a/runtime/host/free_host.cpp
++++ b/runtime/host/free_host.cpp
+@@ -833,6 +833,10 @@ namespace bozo::host
+                 }
+                 serializeAll(file);
+                 report(true, std::format("loaded {} (frame {})", load, stats_.frames));
++                // The load's time and the loaded clock are not a lag to charge (hostTimeClock).
++                lastHostClockNs_ = 0;
++                hostClockLag_ = 0;
++                lastFrameCycle_ = d_->now();
+             }
+             catch (const std::exception &e)
+             {
+diff --git a/runtime/include/bozo/app/frame_pacer.h b/runtime/include/bozo/app/frame_pacer.h
+index a2ff5f2..4aef0d4 100644
+--- a/runtime/include/bozo/app/frame_pacer.h
++++ b/runtime/include/bozo/app/frame_pacer.h
+@@ -45,6 +45,9 @@ public:
+     [[nodiscard]] uint32_t cap() const noexcept { return m_cap.load(std::memory_order_relaxed); }
+     [[nodiscard]] uint64_t frames() const noexcept { return m_frames.load(std::memory_order_relaxed); }
+     [[nodiscard]] double lastStepSeconds() const noexcept { return m_lastStep.load(std::memory_order_relaxed); }
++    // Whether the last frameEnd held the game (a pause, the menu, the background hold): the time it held is not the
++    // game's (a host that charges the EE clock with the host's time restarts that measure: FreeHost::restartHostClock).
++    [[nodiscard]] bool heldLastFrame() const noexcept { return m_held; }
+ 
+     // Any thread: while set, a paced game holds at its frame end (the window sets it while it is in the background and
+     // the player's video settings ask for it: video::Settings::pauseInBackground; cleared before the game is stopped).
+@@ -125,8 +128,10 @@ public:
+         const uint32_t speed = m_paced.load(std::memory_order_relaxed) ? speedPercent().load(std::memory_order_relaxed) : 100u;
+         const bool fast = speed != 100u && baseCap != 0u;
+         const uint32_t cap = !fast ? baseCap : speed == 0u ? 0u : std::max<uint32_t>(1u, baseCap * speed / 100u);
++        m_held = false;
+         if (m_paced.load(std::memory_order_relaxed) && takeHold())
+         {
++            m_held = true;
+             while (takeHold())
+                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
+             // Back on the schedule from now, the pause not counted as the game's time (nor as a frame's work).
+@@ -327,6 +332,7 @@ private:
+     std::atomic<bool> m_paced{true};
+     std::atomic<uint64_t> m_frames{0};
+     std::atomic<double> m_lastStep{1.0 / 60.0};
++    bool m_held = false;
+     std::chrono::steady_clock::time_point m_previous{};
+     std::chrono::steady_clock::time_point m_lastReturn{};
+     int64_t m_presentUsedNs = 0; // the present the last display-paced frame ended on
 diff --git a/runtime/include/bozo/app/panel.h b/runtime/include/bozo/app/panel.h
 index d274cc5..a010211 100644
 --- a/runtime/include/bozo/app/panel.h
@@ -720,6 +768,20 @@ index b83e6ed..3e2fe69 100644
          void idleUntilEvent();
          // Whether an event is due (free mode: by the clock; pinned mode: the host's point), and taking it (free mode:
          // every event due by `cycle`; pinned mode: the next one).
+diff --git a/runtime/include/bozo/host/free_host.h b/runtime/include/bozo/host/free_host.h
+index 34b7b68..2c36203 100644
+--- a/runtime/include/bozo/host/free_host.h
++++ b/runtime/include/bozo/host/free_host.h
+@@ -120,6 +120,9 @@ namespace bozo::host
+         // state can be saved (a movie, IOP code running); a load that fails puts the state back as it was.
+         void requestSave(const std::string &path);
+         void requestLoad(const std::string &path);
++        // hostTimeClock: the host's time from the last frame end to the next is not charged to the EE clock (the game
++        // was held: a pause, a menu). Charged, a menu open 10 s ran the game five times as fast for 2.5 s after it closed.
++        void restartHostClock() { lastHostClockNs_ = 0; }
+         state::Sections *stateSections() override { return &sections_; }
+         // What became of each request (default: printed to stderr).
+         std::function<void(bool ok, const std::string &message)> onStateMessage;
 diff --git a/runtime/include/bozo/render/gl.h b/runtime/include/bozo/render/gl.h
 index 111425c..d5097ff 100644
 --- a/runtime/include/bozo/render/gl.h

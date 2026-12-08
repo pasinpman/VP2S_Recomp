@@ -1907,7 +1907,9 @@ int main(int argc,char **argv) {
             else std::fprintf(stderr,"[vp2s:window] no audio device: the game plays without sound\n");
             // Frames held to 60 a second at most; a slower frame is not held.
             bozo::app::FramePacer pacer;
-            {auto previous=host.native.onFrame;host.native.onFrame=[previous,&pacer](uint64_t frame,const R5900Context *ctx){if(previous)previous(frame,ctx);pacer.frameEnd();};}
+            {auto previous=host.native.onFrame;host.native.onFrame=[previous,&pacer,native=&host.native](uint64_t frame,const R5900Context *ctx){if(previous)previous(frame,ctx);pacer.frameEnd();
+                // The time the menu (or a pause) held the game is not the game's: charged to the EE clock, the game ran fast after it.
+                if(pacer.heldLastFrame())native->restartHostClock();};}
             // Widescreen (bozo/native_widescreen.h): the Video tab's switch and the game's own "Select screen size" answer
             // stay one setting. The game's answer (at boot, or a loaded save's) sets the Video tab's; a change made in the
             // Video tab is written into the game's answer. The window shows 16:9 while it is on.
