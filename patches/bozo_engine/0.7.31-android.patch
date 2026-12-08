@@ -14,6 +14,10 @@ BozoEngine 0.7.31: Android (OpenGL ES 3.0, arm64) support for the VP2S Android p
 - panel.cpp / panel.h / window.cpp: a pause menu on the SettingsWindow binding (a gamepad's middle button, the
   handheld's Back key): resume, save states, the common video settings, the settings window, quit; steered with the
   gamepad alone, the game paused while it is open. A system TTF font (Roboto, Segoe UI) when there is one.
+- dispatcher.cpp / dispatcher.h: a queued handler waits while the running thread has interrupts disabled (COP0
+  Status.EIE clear after di) and starts at the next checkpoint after its ei, as on the EE. The SDK timer edits its
+  alarm list under di; a timer handler stacked inside that lost a DelayThread alarm, and the field music and the
+  next area's load stopped for good.
 
 Apply after the display-pacing patch, on a fresh fetch:
   git apply -p1 --directory=external/BozoEngine patches/bozo_engine/0.7.31-android.patch
@@ -419,7 +423,7 @@ index bd740c8..221b665 100644
                      saveState(stateSlot());
                  if ((pressed & bit(input::LoadState)) && game.loadState)
 diff --git a/runtime/ee/dispatcher.cpp b/runtime/ee/dispatcher.cpp
-index 7ba95cf..0dde843 100644
+index 7ba95cf..8fdf692 100644
 --- a/runtime/ee/dispatcher.cpp
 +++ b/runtime/ee/dispatcher.cpp
 @@ -6,6 +6,21 @@
@@ -453,7 +457,70 @@ index 7ba95cf..0dde843 100644
          throw StopGuest{};
      }
  
-@@ -804,13 +819,13 @@ namespace bozo::ee
+@@ -307,7 +322,9 @@ namespace bozo::ee
+         if (current_ && current_->depth() == 0 && cycle >= sliceStart_ + kTimeSlice && kernel_.sliceContender())
+             return true;
+         // A queued handler or a thread switch waits while a handler runs (it starts when the handler has returned).
+-        return current_ && current_->depth() == 0 && (kernel_.handlerQueuedFor(current_->id) || kernel_.reschedulePending());
++        // A handler also waits while the thread has interrupts disabled (di): it starts after the thread's ei.
++        return current_ && current_->depth() == 0 &&
++               ((interruptible() && kernel_.handlerQueuedFor(current_->id)) || kernel_.reschedulePending());
+     }
+ 
+     void Dispatcher::updateLimit(R5900Context *ctx)
+@@ -320,7 +337,8 @@ namespace bozo::ee
+             return;
+         }
+         if (traceCheckpoints || timerPending_ ||
+-            (current_ && current_->depth() == 0 && (kernel_.handlerQueuedFor(current_->id) || kernel_.reschedulePending())) ||
++            (current_ && current_->depth() == 0 &&
++             ((interruptible() && kernel_.handlerQueuedFor(current_->id)) || kernel_.reschedulePending())) ||
+             (pinned && host_.eventPinnedSoon(*this)))
+             ctx->cycleLimit = 0;
+         else
+@@ -331,6 +349,18 @@ namespace bozo::ee
+         }
+     }
+ 
++    bool Dispatcher::interruptible() const
++    {
++        return (rt_.cop0Status & kStatusEIE) != 0;
++    }
++
++    void Dispatcher::interruptsChanged(uint8_t *, R5900Context *ctx, Runtime *, bool enabled)
++    {
++        // ei with a handler waiting: the next checkpoint goes back to the dispatcher, which stacks it.
++        if (enabled && ctx && inGuest_ && current_ && current_->depth() == 0 && kernel_.handlerQueuedFor(current_->id))
++            ctx->cycleLimit = 0;
++    }
++
+     Frame &Dispatcher::stackOnCurrent(const QueuedHandler &h)
+     {
+         QueuedHandler q = h;
+@@ -596,7 +626,8 @@ namespace bozo::ee
+         {
+             kernel_.setOrigin(kOriginEvents);
+             takeEvents(ctx->cycles);
+-            if ((current_->depth() == 0 && kernel_.handlerQueuedFor(current_->id)) || kernel_.best() != current_->id)
++            if ((current_->depth() == 0 && interruptible() && kernel_.handlerQueuedFor(current_->id)) ||
++                kernel_.best() != current_->id)
+             {
+                 if (ctx->inPlace != 2)
+                     stop(ctx, ctx->pc);
+@@ -672,7 +703,11 @@ namespace bozo::ee
+                     continue;
+                 }
+             }
+-            if (kernel_.handlerQueuedFor(t ? t->id : 0))
++            // A thread that disabled interrupts (di) runs on with the handler queued, as on the EE, where no
++            // interrupt is taken until its ei: the SDK timer's alarm list (142090..1420c0) is edited under di, and a
++            // timer handler stacked inside it lost an alarm (a thread's DelayThread never woke: the music and the
++            // field loader stopped, 2026-12-07).
++            if ((!t || t->depth() != 0 || (t->top().status & kStatusEIE)) && kernel_.handlerQueuedFor(t ? t->id : 0))
+             {
+                 Thread *on = t ? t : &kernel_.pseudoThread();
+                 kernel_.setRunning(on->id);
+@@ -804,13 +839,13 @@ namespace bozo::ee
      // before the __builtin_setjmp and not changed since: this and ctx).
      __attribute__((noinline)) bool Dispatcher::enterCatchingStops(R5900Context *ctx)
      {
@@ -495,6 +562,26 @@ index d274cc5..a010211 100644
          bool overlayShown() const;
          // What the game's devices should not get now: the keyboard (a binding being captured, a text field typed in),
          // the mouse (the settings window is open: the cursor is the panel's).
+diff --git a/runtime/include/bozo/ee/dispatcher.h b/runtime/include/bozo/ee/dispatcher.h
+index b83e6ed..3e2fe69 100644
+--- a/runtime/include/bozo/ee/dispatcher.h
++++ b/runtime/include/bozo/ee/dispatcher.h
+@@ -222,6 +222,7 @@ namespace bozo::ee
+         void trap(uint8_t *, R5900Context *, Runtime *) override;
+         void unimplemented(uint8_t *, R5900Context *, Runtime *, uint32_t word) override;
+         void eret(uint8_t *, R5900Context *, Runtime *) override;
++        void interruptsChanged(uint8_t *, R5900Context *, Runtime *, bool enabled) override;
+         uint32_t cop0Read(R5900Context *, Runtime *, uint32_t reg) override;
+         void cop0Write(R5900Context *, Runtime *, uint32_t reg, uint32_t value) override;
+         bool cop0Condition(R5900Context *, Runtime *) override;
+@@ -264,6 +265,7 @@ namespace bozo::ee
+         // Runs guest code at ctx->pc until the bottom function returns.
+         void enter(R5900Context *ctx);
+         bool mustStop(const R5900Context *ctx, uint64_t cycle);
++        bool interruptible() const; // the running context has interrupts enabled (COP0 Status.EIE)
+         void idleUntilEvent();
+         // Whether an event is due (free mode: by the clock; pinned mode: the host's point), and taking it (free mode:
+         // every event due by `cycle`; pinned mode: the next one).
 diff --git a/runtime/include/bozo/render/gl.h b/runtime/include/bozo/render/gl.h
 index 111425c..d5097ff 100644
 --- a/runtime/include/bozo/render/gl.h

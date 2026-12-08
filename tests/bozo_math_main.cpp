@@ -1877,9 +1877,13 @@ int main(int argc,char **argv){try{
         else if(which==3){pc=0x209c94;c.r[11].uw[0]=stack+0x80;c.r[18].uw[0]=table+0x3e8c-0x330;}else c.r[18].uw[0]=0;
         const auto before=c;const auto fp=_mm_getcsr();const auto ram=std::vector<uint8_t>(rt.memory.flat(),rt.memory.flat()+bozo::kFlatBytes);bool rejected=false;
         try{vp2s::nativeMathInstruction(rt.memory.flat(),&c,&rt,pc);}catch(const std::runtime_error &){rejected=true;}
+        if(which==2){   // zero depth: VU DIV gives Q = +max and the products clamp to +max (not rejected)
+            float out[4];std::memcpy(out,rt.memory.hostPointer(stack+0x60,16),16);
+            for(float x:out)check(std::bit_cast<uint32_t>(x)==0x7f7fffffu);
+            check(!rejected && (_mm_getcsr()|0x3f)==(fp|0x3f));std::memcpy(rt.memory.hostPointer(stack+0x60,16),point,16);continue;}
         check(rejected && (_mm_getcsr()|0x3f)==(fp|0x3f) && !std::memcmp(&before,&c,sizeof(c)) && !std::memcmp(ram.data(),rt.memory.flat(),ram.size()));
     }}
-    std::printf("%u camera projection runs (%u projected points) and5 readonly rejections passed\n",projectionCases,projectedPoints);
+    std::printf("%u camera projection runs (%u projected points), 4 readonly rejections and a zero-depth clamp passed\n",projectionCases,projectedPoints);
     // Flare light projection (flare owner block 256068..256188): rows SP+360 as
     // program 0's column registers, light SP+340, result SP+2c0; ps2f oracle.
     unsigned flareCases=0;
@@ -1937,10 +1941,12 @@ int main(int argc,char **argv){try{
                     c.r[3].uw[0]=which==3?stack+0x2c0:stack+0x2d0;vp2s::nativeMathInstruction(rt.memory.flat(),&c,&rt,0x256188);
                 }
             }catch(const std::runtime_error &){rejected=true;}
-            check(rejected);
+            // Zero depth (3) is not rejected: VU DIV gives Q = +max and the products clamp to +max.
+            if(which==3){check(!rejected);float out[4];std::memcpy(out,rt.memory.hostPointer(stack+0x2c0,16),16);for(float x:out)check(std::bit_cast<uint32_t>(x)==0x7f7fffffu);}
+            else check(rejected);
         }
     }
-    std::printf("%u flare projection cases and 5 rejections passed\n",flareCases);
+    std::printf("%u flare projection cases, 4 rejections and a zero-depth clamp passed\n",flareCases);
     // Two-point projection (mod001 2dfeb8, block 2e0184): rows SP+120 loaded once
     // as program 0's column registers, then two projections of SP+160 to SP+170
     // with the point rewritten in between (FPU code); ps2f oracle.
@@ -2001,7 +2007,9 @@ int main(int argc,char **argv){try{
                 else{rowsLoad();c.r[3].uw[0]=stack+0x160;vp2s::nativeMathInstruction(rt.memory.flat(),&c,&rt,0x2e0248);
                     c.r[3].uw[0]=stack+0x170;vp2s::nativeMathInstruction(rt.memory.flat(),&c,&rt,0x2e0260);}
             }catch(const std::runtime_error &){rejected=true;}
-            check(rejected);
+            // Zero depth (5) is not rejected: VU DIV gives Q = +max and the products clamp to +max.
+            if(which==5){check(!rejected);float out[4];std::memcpy(out,rt.memory.hostPointer(stack+0x170,16),16);for(float x:out)check(std::bit_cast<uint32_t>(x)==0x7f7fffffu);}
+            else check(rejected);
         }
     }
     std::printf("%u pair projection cases and 6 rejections passed\n",pairCases);

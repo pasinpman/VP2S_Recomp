@@ -38,6 +38,16 @@ uint8_t *record(Runtime *rt,uint32_t address,uint32_t bytes){
 float pairNormal(float v){const auto b=std::bit_cast<uint32_t>(v);return std::bit_cast<float>((b&0x7f800000)?b:(b&0x80000000));}
 float pairProduct(float a,float b){volatile float value=a*b;return pairNormal(value);}
 float pairSum(float a,float b){volatile float value=a+b;return pairNormal(value);}
+// VU DIV Q = 1/d: a zero divisor gives +-max (sign of d, numerator 1), as the
+// hardware does, instead of an infinity. A point at the eye (depth 0) happens
+// when a field loads (memory-card load into the Lost Forest).
+float vuReciprocal(float d){
+    if((std::bit_cast<uint32_t>(d)&0x7fffffff)==0)return std::bit_cast<float>((std::bit_cast<uint32_t>(d)&0x80000000u)|0x7f7fffffu);
+    volatile float q=1.f/d;return pairNormal(q);}
+// VU MUL: an overflow clamps to +-max (the VU has no infinities).
+float vuClampedProduct(float a,float b){volatile float value=a*b;const float v=value;
+    if(std::isinf(v))return std::bit_cast<float>((std::bit_cast<uint32_t>(v)&0x80000000u)|0x7f7fffffu);
+    return pairNormal(v);}
 void pairQualified(float v){const auto b=std::bit_cast<uint32_t>(v),e=b&0x7f800000;
     if(e==0x7f800000 || (!e && (b&0x7fffff)))throw std::runtime_error("unqualified native geometric input");}
 // A VU0 word with the engine's PS2 float definitions (ps2f): nearest-even
@@ -1054,10 +1064,8 @@ bool nativeCameraProjection(R5900Context *c,Runtime *rt,uint32_t pc){
             float column[4];for(unsigned k=0;k<4;++k)column[k]=k==i?m[i][k]:i==3?pairProduct(1.f,m[3][k]):pairSum(0.f,m[i][k]);
             p[i]=pairSum(pairSum(pairSum(pairProduct(column[0],v[0]),pairProduct(column[1],v[1])),pairProduct(column[2],v[2])),pairProduct(column[3],v[3]));
         }
-        if((std::bit_cast<uint32_t>(p[3])&0x7fffffff)==0)throw std::runtime_error("native camera projection has zero depth");
-        volatile float q=1.f/p[3];const auto reciprocal=pairNormal(q);
-        for(unsigned i=0;i<3;++i)result[i]=pairProduct(p[i],reciprocal);result[3]=pairProduct(1.f,reciprocal);
-        for(float x:result)if(!std::isfinite(x))throw std::runtime_error("native camera projection overflow");
+        const float reciprocal=vuReciprocal(p[3]);
+        for(unsigned i=0;i<3;++i)result[i]=vuClampedProduct(p[i],reciprocal);result[3]=vuClampedProduct(1.f,reciprocal);
     }
     std::memcpy(record(rt,point,16),result,16);return true;
 }
@@ -1081,10 +1089,8 @@ std::array<float,4> program0Projection(const FlareProjection &state,const char *
         float p[4];
         for(unsigned i=0;i<4;++i)
             p[i]=pairSum(pairSum(pairSum(pairProduct(state.rows[0][i],state.v[0]),pairProduct(state.rows[1][i],state.v[1])),pairProduct(state.rows[2][i],state.v[2])),pairProduct(state.rows[3][i],state.v[3]));
-        if((std::bit_cast<uint32_t>(p[3])&0x7fffffff)==0)throw std::runtime_error(std::format("native {} projection has zero depth",what));
-        volatile float q=1.f/p[3];const auto reciprocal=pairNormal(q);
-        for(unsigned i=0;i<3;++i)result[i]=pairProduct(p[i],reciprocal);result[3]=pairProduct(1.f,reciprocal);
-        for(float x:result)if(!std::isfinite(x))throw std::runtime_error(std::format("native {} projection overflow",what));
+        (void)what;const float reciprocal=vuReciprocal(p[3]);
+        for(unsigned i=0;i<3;++i)result[i]=vuClampedProduct(p[i],reciprocal);result[3]=vuClampedProduct(1.f,reciprocal);
     }
     return result;
 }
@@ -5910,9 +5916,8 @@ bool nativeProjectionBlocks(R5900Context *c,Runtime *rt,uint32_t pc){
         for(unsigned k=0;k<4;++k)out[k]=pairSum(pairSum(pairSum(p[k][order[k][0]],p[k][order[k][1]]),pairProduct(1.f,p[k][order[k][2]])),pairProduct(1.f,p[k][order[k][3]]));
     }else{
         const auto v=leafRecord(rt,stack+block->point);
-        if(!(std::bit_cast<uint32_t>(v[3])&0x7fffffffu))throw std::runtime_error("native projection divide by zero depth");
-        music::NearestRounding rounding;volatile float q=1.f/v[3];const auto reciprocal=pairNormal(q);
-        for(unsigned i=0;i<4;++i)out[i]=pairProduct(v[i],reciprocal);
+        music::NearestRounding rounding;const float reciprocal=vuReciprocal(v[3]);
+        for(unsigned i=0;i<4;++i)out[i]=vuClampedProduct(v[i],reciprocal);
     }
     for(float x:out)if(!std::isfinite(x))throw std::runtime_error("native projection block overflow");
     std::memcpy(record(rt,stack+block->out,16),out.data(),16);return true;
