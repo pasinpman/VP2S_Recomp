@@ -968,11 +968,16 @@ NativeModelSubmission NativeModels::capture(Runtime *rt,NativeAssets &assets,Nat
                         if(!raw)throw std::runtime_error("native tint palette unmapped");
                         const auto part=word(block+0x9c);if(part>15)throw std::runtime_error("native tint palette part outside range");
                         std::array<uint32_t,256> colours{};
+                        // A palette shorter than the image's indices (an 8-bit image with a 32-colour tint, a battle
+                        // on the Odin 2026-12-08): the indices past it are not drawn if no texel uses them; one that is
+                        // keeps the untinted picture (only the flash is lost) instead of stopping the game.
+                        bool covered=true;unsigned used=0;
+                        if(count<256){for(const auto t:image->texels)used=std::max<unsigned>(used,t);}
                         for(unsigned i=0;i<(image->format==0x14?16u:256u);++i){
                             const unsigned j=image->format==0x14?part*16+i:i,at=(j&0xe7)|((j&8)<<1)|((j&16)>>1);
-                            if(at>=count)throw std::runtime_error(std::format("native tint palette of {} colours read at {} (format {:x}, part {})",count,at,image->format,part));
-                            colours[i]=raw[at];}
-                        std::lock_guard l(textureLock);batch.texture=textures.tintedPicture(*image,colours);}}}
+                            if(at<count)colours[i]=raw[at];
+                            else if(i<=used)covered=false;}
+                        if(covered){std::lock_guard l(textureLock);batch.texture=textures.tintedPicture(*image,colours);}}}}
         mat.textured=bool(batch.texture);
         // The GS draws an untextured vertex colour as it is (0..255), not as 0x80 = 1
         // modulation: the inn's save-point light column (3e/3f/61) was twice as bright.
