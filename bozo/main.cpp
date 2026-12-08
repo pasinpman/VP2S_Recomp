@@ -2046,6 +2046,65 @@ int main(int argc,char **argv) {
                 ImGui::TextDisabled("Stage 0 is the field's default. Requests fire at the next event-script step (not on the title screen).");
                 if(!last.empty())ImGui::TextUnformatted(last.c_str());
             });
+            // The pause menu's pages (the Return / Guide button): the Cheats and Teleport tabs' common actions, steered
+            // with the D-pad alone (the F2 window is hard to use from a handheld's touch screen).
+            bozo::app::menu::registerPage("Cheats",[]{
+                namespace menu=bozo::app::menu;
+                auto &cheats=vp2s::nativeCheats();
+                const auto toggle=[](const char *label,std::atomic<bool> &flag){const bool on=flag;if(menu::row(label,on?"On":"Off"))flag=!on;};
+                toggle("Infinite health (party, in battle)",cheats.infiniteHealth);
+                toggle("Weak enemies (1 HP, in battle)",cheats.weakEnemies);
+                toggle("Cheats entry in the camp menu",cheats.campEntry);
+                {const int m=cheats.expMultiplier;const auto text=std::format("x{}",m);
+                    if(const int step=menu::row("EXP multiplier",text.c_str()))cheats.expMultiplier=std::clamp(m+step,1,10);}
+                ImGui::SeparatorText("Money");
+                static const int64_t kAmounts[]={1000,10000,100000,1000000,99999999};
+                static int amountAt=1;
+                const auto money=cheats.money.load();
+                {const auto text=amountAt==4?std::string("to the maximum"):std::format("+{}",kAmounts[amountAt]);
+                    if(const int step=menu::row("Amount",text.c_str()))amountAt=std::clamp(amountAt+(step>0?1:-1),0,4);}
+                {const auto label=money>=0?std::format("Give money (now {})",money):std::string("Give money (not loaded yet)");
+                    if(menu::row(label.c_str(),nullptr,money>=0))cheats.setMoney=std::min<int64_t>(99999999,amountAt==4?99999999:money+kAmounts[amountAt]);}
+                ImGui::SeparatorText("Items");
+                static const std::vector<std::pair<int,std::string>> items=[]{std::vector<std::pair<int,std::string>> v;
+                    std::ifstream in(std::filesystem::path(VP2S_BOZO_IMAGES).parent_path()/"item_names.txt");int id=0;
+                    for(std::string line;std::getline(in,line);++id)if(!line.empty() && id<int(vp2s::NativeCheats::kItems))v.emplace_back(id,line);return v;}();
+                const bool ready=!items.empty() && cheats.inventoryKnown;
+                static int at=0,count=99;
+                if(!items.empty())at=std::clamp(at,0,int(items.size())-1);
+                {const auto text=items.empty()?std::string("no item names"):!cheats.inventoryKnown?std::string("not loaded yet")
+                        :std::format("{}  (have {})",items[at].second,int(cheats.counts[items[at].first].load()));
+                    if(const int step=menu::row("Item",text.c_str(),ready))at=((at+step)%int(items.size())+int(items.size()))%int(items.size());}
+                {const auto text=std::to_string(count);if(const int step=menu::row("How many",text.c_str(),ready))count=std::clamp(count+step,1,99);}
+                if(menu::row("Give item",nullptr,ready)){cheats.giveCount=count;cheats.giveItem=items[at].first;}
+                if(menu::row("Remove item",nullptr,ready)){cheats.giveCount=0;cheats.giveItem=items[at].first;}
+            });
+            bozo::app::menu::registerPage("Teleport",[]{
+                namespace menu=bozo::app::menu;
+                static const std::vector<vp2s::WarpRow> rows=vp2s::loadWarpTable(std::string(VP2S_BOZO_IMAGES)+"/../warps.tsv");
+                static const std::vector<int> maps=[]{std::vector<int> v;for(const auto &r:rows)if(std::find(v.begin(),v.end(),r.map)==v.end())v.push_back(r.map);
+                    std::sort(v.begin(),v.end());return v;}();
+                static int mapAt=0,entryAt=0;
+                if(maps.empty())ImGui::TextDisabled("No warps.tsv (run tools/vp2_warps.py)");
+                else{
+                    mapAt=std::clamp(mapAt,0,int(maps.size())-1);
+                    std::vector<const vp2s::WarpRow *> entries;for(const auto &r:rows)if(r.map==maps[mapAt])entries.push_back(&r);
+                    entryAt=std::clamp(entryAt,0,int(entries.size())-1);
+                    {const auto text=std::format("{}  ({} of {})",maps[mapAt],mapAt+1,maps.size());
+                        if(const int step=menu::row("Map",text.c_str())){mapAt=((mapAt+step)%int(maps.size())+int(maps.size()))%int(maps.size());entryAt=0;}}
+                    const auto &e=*entries[entryAt];
+                    {const auto text=std::format("entry {}  (used {}x)",e.entry,e.uses);
+                        if(const int step=menu::row("Entrance",text.c_str()))entryAt=((entryAt+step)%int(entries.size())+int(entries.size()))%int(entries.size());}
+                    if(menu::row("Warp there",nullptr)){vp2s::armNativeWarp({e.map,e.entry,e.x,e.y,e.z,-1,e.facing});menu::close();}
+                }
+                ImGui::SeparatorText("Battle (debug)");
+                static int battle=0x18,stage=0;
+                {const auto text=std::format("{:#x}",battle);if(const int step=menu::row("Battle id",text.c_str()))battle=std::clamp(battle+step,0,0xfff);}
+                {const auto text=stage?std::to_string(stage):std::string("the field's default");if(const int step=menu::row("Stage",text.c_str()))stage=std::clamp(stage+step,0,0x7fff);}
+                if(menu::row("Start battle",nullptr)){
+                    try{vp2s::armNativeBattle(vp2s::parseBattle(std::format("{:#x},{}",battle,stage)));menu::close();}catch(const std::exception &){}}
+                ImGui::PushTextWrapPos(0.0f);ImGui::TextDisabled("Warps and battles start at the field's next script step. Some battles stop the game on some maps.");ImGui::PopTextWrapPos();
+            });
             bozo::app::WindowOptions window;
 #ifdef _WIN32
             if(!VP2S_ENV("PS2X_FRAME_STATS"))_putenv("PS2X_FRAME_STATS=1");   // the game's per-frame work in the log too (cheap)

@@ -14,6 +14,8 @@ BozoEngine 0.7.31: Android (OpenGL ES 3.0, arm64) support for the VP2S Android p
 - panel.cpp / panel.h / window.cpp: a pause menu on the SettingsWindow binding (a gamepad's middle button, the
   handheld's Back key): resume, save states, the common video settings, the settings window, quit; steered with the
   gamepad alone, the game paused while it is open. A system TTF font (Roboto, Segoe UI) when there is one.
+- settings_tabs.h / settings_tabs.cpp / panel.cpp: pages a port adds to that menu (bozo::app::menu::registerPage, drawn
+  with menu::row: D-pad, LB/RB by 10), listed under "More"; a frame rate row in its Video rows.
 - dispatcher.cpp / dispatcher.h: a queued handler waits while the running thread has interrupts disabled (COP0
   Status.EIE clear after di) and starts at the next checkpoint after its ei, as on the EE. The SDK timer edits its
   alarm list under di; a timer handler stacked inside that lost a DelayThread alarm, and the field music and the
@@ -23,7 +25,7 @@ Apply after the display-pacing patch, on a fresh fetch:
   git apply -p1 --directory=external/BozoEngine patches/bozo_engine/0.7.31-android.patch
 
 diff --git a/runtime/app/panel.cpp b/runtime/app/panel.cpp
-index 8dbc919..995bb42 100644
+index 8dbc919..eb66ee6 100644
 --- a/runtime/app/panel.cpp
 +++ b/runtime/app/panel.cpp
 @@ -20,6 +20,12 @@
@@ -39,7 +41,7 @@ index 8dbc919..995bb42 100644
  #include "imgui.h"
  #include "imgui_impl_opengl3.h"
  #include "imgui_impl_sdl3.h"
-@@ -77,6 +83,10 @@ namespace bozo::app
+@@ -77,6 +83,11 @@ namespace bozo::app
          bool settings = false; // F2
          bool focusSettings = false; // just opened: the settings window takes the focus (gamepad navigation)
          bool overlay = false;  // F3
@@ -47,10 +49,11 @@ index 8dbc919..995bb42 100644
 +        int focusMenu = 0;        // just opened: its first row takes the focus (these presents: the window sizes itself first)
 +        bool menuPaused = false;  // the menu paused the game (resumed when it closes)
 +        int menuQuitArmed = 0;    // Quit pressed once: the presents left to press it again
++        int menuPage = -1;        // a port's page open (bozo::app::menu::pages), or -1 the main page
          std::string openTab;   // PS2X_SETTINGS_OPEN's tab, selected once
          std::string iniPath;   // imgui.ini (ImGui keeps the pointer)
          int controlsPlayer = 0;
-@@ -84,6 +94,8 @@ namespace bozo::app
+@@ -84,6 +95,8 @@ namespace bozo::app
          double gameFps = 0.0, presentFps = 0.0, frameMs = 0.0;
  
          void drawSettings();
@@ -59,7 +62,7 @@ index 8dbc919..995bb42 100644
          void drawVideoTab();
          void drawControlsTab();
          void drawOverlay();
-@@ -112,7 +124,16 @@ namespace bozo::app
+@@ -112,7 +125,16 @@ namespace bozo::app
          ImGuiStyle &style = ImGui::GetStyle();
          style.ScaleAllSizes(scale);
          style.FontScaleDpi = scale;
@@ -77,7 +80,7 @@ index 8dbc919..995bb42 100644
          {
              std::fprintf(stderr, "[panel] ImGui's SDL3 / OpenGL 3 backends could not start: no settings window\n");
              ImGui::DestroyContext();
-@@ -204,13 +225,48 @@ namespace bozo::app
+@@ -204,13 +226,50 @@ namespace bozo::app
          if (!m.settings)
              m.bindingAction = -1;
      }
@@ -102,6 +105,8 @@ index 8dbc919..995bb42 100644
 +        m.menu = true;
 +        m.focusMenu = 3;
 +        m.menuQuitArmed = 0;
++        m.menuPage = -1;
++        menu::takeClose();
 +        video::edited() = video::current(); // the rows show (and change) what runs
 +        if (!FramePacer::userPause().load(std::memory_order_acquire))
 +        {
@@ -128,7 +133,7 @@ index 8dbc919..995bb42 100644
      void Panel::setCursorHidden(bool hidden)
      {
          if (!impl_->ready)
-@@ -230,6 +286,8 @@ namespace bozo::app
+@@ -230,6 +289,8 @@ namespace bozo::app
          ImGui_ImplOpenGL3_NewFrame();
          ImGui_ImplSDL3_NewFrame();
          ImGui::NewFrame();
@@ -137,7 +142,7 @@ index 8dbc919..995bb42 100644
          if (m.settings)
              m.drawSettings();
          if (m.overlay)
-@@ -298,7 +356,13 @@ namespace bozo::app
+@@ -298,7 +359,13 @@ namespace bozo::app
          const auto written = std::filesystem::last_write_time(path, ec);
          if (ec)
              return "Slot " + std::to_string(slot) + ": empty";
@@ -151,7 +156,7 @@ index 8dbc919..995bb42 100644
          const std::time_t t = std::chrono::system_clock::to_time_t(system);
          char when[32] = "";
          if (const std::tm *local = std::localtime(&t))
-@@ -364,8 +428,15 @@ namespace bozo::app
+@@ -364,8 +431,15 @@ namespace bozo::app
      int stateSlot() { return s_stateSlot.load(std::memory_order_relaxed); }
      void setStateSlot(int slot) { s_stateSlot.store(((slot % kStateSlots) + kStateSlots) % kStateSlots); }
  
@@ -167,7 +172,7 @@ index 8dbc919..995bb42 100644
          ui::registerTab("Save states", [save, load] {
              ImGui::TextDisabled("F5 saves the selected slot, F7 loads it, F6 / Shift+F6 selects the next / previous.");
              ImGui::Separator();
-@@ -444,6 +515,216 @@ namespace bozo::app
+@@ -444,6 +518,224 @@ namespace bozo::app
          ImGui::End();
      }
  
@@ -176,46 +181,8 @@ index 8dbc919..995bb42 100644
 +
 +    namespace
 +    {
-+        // One row of the menu: its label at the left and, for a setting, its value at the right ("<  value  >" on the
-+        // focused row). Returns the change asked: -1 / +1 (left / right: D-pad, left stick, arrow keys; A or a click: +1),
-+        // or for a row without a value 1 when it is activated.
-+        int menuRow(const char *label, const char *value, bool enabled = true)
-+        {
-+            ImGui::PushID(label);
-+            ImGui::BeginDisabled(!enabled);
-+            const float height = ImGui::GetFrameHeight() * 1.1f;
-+            const bool activated = ImGui::Selectable("##row", false, ImGuiSelectableFlags_None, ImVec2(0.0f, height));
-+            const bool focused = enabled && ImGui::IsItemFocused();
-+            const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
-+            ImDrawList *draw = ImGui::GetWindowDrawList();
-+            const ImU32 colour = ImGui::GetColorU32(enabled ? ImGuiCol_Text : ImGuiCol_TextDisabled);
-+            const float pad = ImGui::GetStyle().FramePadding.x * 2.0f;
-+            const float y = min.y + (max.y - min.y - ImGui::GetFontSize()) * 0.5f;
-+            draw->AddText(ImVec2(min.x + pad, y), colour, label);
-+            int step = 0;
-+            if (value)
-+            {
-+                const std::string text = focused ? std::string("<   ") + value + "   >" : std::string(value);
-+                const float width = ImGui::CalcTextSize(text.c_str()).x;
-+                draw->AddText(ImVec2(max.x - pad - width, y), colour, text.c_str());
-+                if (focused)
-+                {
-+                    if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft) ||
-+                        ImGui::IsKeyPressed(ImGuiKey_LeftArrow))
-+                        step = -1;
-+                    if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickRight) ||
-+                        ImGui::IsKeyPressed(ImGuiKey_RightArrow))
-+                        step = 1;
-+                }
-+                if (activated)
-+                    step = 1;
-+            }
-+            else if (activated)
-+                step = 1;
-+            ImGui::EndDisabled();
-+            ImGui::PopID();
-+            return enabled ? step : 0;
-+        }
++        // One row of the menu (bozo/app/settings_tabs.h: the ports' pages draw theirs the same way).
++        int menuRow(const char *label, const char *value, bool enabled = true) { return menu::row(label, value, enabled); }
 +
 +        // The index after a step through n choices, wrapping.
 +        int cycle(int index, int step, int n) { return ((index + step) % n + n) % n; }
@@ -241,17 +208,40 @@ index 8dbc919..995bb42 100644
 +                                       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize;
 +        if (ImGui::Begin("##pause-menu", nullptr, flags))
 +        {
-+            // B (or Escape) closes it, unless a choice list is open.
++            const std::vector<menu::Page> pages = menu::pages();
++            if (menuPage >= static_cast<int>(pages.size()))
++                menuPage = -1;
++            // B (or Escape): a page goes back to the main page, the main page closes the menu.
 +            if (focusMenu == 0 && ImGui::IsWindowFocused() &&
 +                (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
-+                closeMenu();
-+            ImGui::TextDisabled("Paused   -   D-pad: choose / change   A: select   B: back");
++            {
++                if (menuPage >= 0)
++                    menuPage = -1, focusMenu = 3;
++                else
++                    closeMenu();
++            }
++            ImGui::TextDisabled(menuPage >= 0 ? "D-pad: choose / change   LB/RB: by 10   A: select   B: back"
++                                              : "Paused   -   D-pad: choose / change   A: select   B: back");
 +            ImGui::Separator();
 +            if (focusMenu > 0)
 +            {
 +                ImGui::SetKeyboardFocusHere();
 +                ImGui::SetNavCursorVisible(true);
 +                --focusMenu;
++            }
++            if (menuPage >= 0)
++            {
++                ImGui::SeparatorText(pages[menuPage].name.c_str());
++                if (pages[menuPage].draw)
++                    pages[menuPage].draw();
++                ImGui::Separator();
++                if (menuRow("Back", nullptr))
++                    menuPage = -1, focusMenu = 3;
++                if (menu::takeClose())
++                    closeMenu();
++                ImGui::End();
++                ImGui::PopFont();
++                return;
 +            }
 +            if (menuRow("Resume", nullptr))
 +                closeMenu();
@@ -353,8 +343,31 @@ index 8dbc919..995bb42 100644
 +                video::requestApply();
 +                video::save();
 +            }
++            {
++                static const int kValues[] = {0, -1, 90, 120};
++                static const char *kNames[] = {"Game (60)", "Display (vsync)", "90", "120"};
++                int i = 0;
++                for (int k = 0; k < IM_ARRAYSIZE(kValues); ++k)
++                    if (edited.frameRate == kValues[k])
++                        i = k;
++                if (const int step = menuRow("Frame rate", kNames[i]))
++                {
++                    edited.frameRate = kValues[cycle(i, step, IM_ARRAYSIZE(kValues))];
++                    video::requestApply();
++                    video::save();
++                }
++            }
 +            if (menuRow("Frame rate counter", overlay ? "On" : "Off"))
 +                overlay = !overlay;
++
++            // The port's pages (cheats, teleports...).
++            if (!pages.empty())
++            {
++                ImGui::SeparatorText("More");
++                for (size_t i = 0; i < pages.size(); ++i)
++                    if (menuRow(pages[i].name.c_str(), ">"))
++                        menuPage = static_cast<int>(i), focusMenu = 3;
++            }
 +
 +            ImGui::Separator();
 +            if (menuRow("All settings", nullptr))
@@ -384,6 +397,97 @@ index 8dbc919..995bb42 100644
      // ---- F2: the settings window ----
  
      void Panel::Impl::drawSettings()
+diff --git a/runtime/app/settings_tabs.cpp b/runtime/app/settings_tabs.cpp
+index f7317e4..070b270 100644
+--- a/runtime/app/settings_tabs.cpp
++++ b/runtime/app/settings_tabs.cpp
+@@ -4,6 +4,9 @@
+ // The settings window's port tabs (bozo/app/settings_tabs.h). Moved from the team's ps2_debug_ui.cpp.
+ #include "bozo/app/settings_tabs.h"
+ 
++#include "imgui.h"
++
++#include <atomic>
+ #include <mutex>
+ 
+ namespace bozo::app::ui
+@@ -32,3 +35,76 @@ namespace bozo::app::ui
+         return g_tabs;
+     }
+ }
++
++namespace bozo::app::menu
++{
++    namespace
++    {
++        std::mutex g_pageMutex;
++        std::vector<Page> g_pages;
++        std::atomic<bool> g_close{false};
++    }
++
++    void registerPage(const std::string &name, std::function<void()> draw)
++    {
++        std::lock_guard<std::mutex> lock(g_pageMutex);
++        for (Page &page : g_pages)
++            if (page.name == name)
++            {
++                page.draw = std::move(draw);
++                return;
++            }
++        g_pages.push_back(Page{name, std::move(draw)});
++    }
++
++    std::vector<Page> pages()
++    {
++        std::lock_guard<std::mutex> lock(g_pageMutex);
++        return g_pages;
++    }
++
++    void close() { g_close.store(true, std::memory_order_release); }
++    bool takeClose() { return g_close.exchange(false, std::memory_order_acq_rel); }
++
++    int row(const char *label, const char *value, bool enabled)
++    {
++        ImGui::PushID(label);
++        ImGui::BeginDisabled(!enabled);
++        const float height = ImGui::GetFrameHeight() * 1.1f;
++        const bool activated = ImGui::Selectable("##row", false, ImGuiSelectableFlags_None, ImVec2(0.0f, height));
++        const bool focused = enabled && ImGui::IsItemFocused();
++        const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
++        ImDrawList *draw = ImGui::GetWindowDrawList();
++        const ImU32 colour = ImGui::GetColorU32(enabled ? ImGuiCol_Text : ImGuiCol_TextDisabled);
++        const float pad = ImGui::GetStyle().FramePadding.x * 2.0f;
++        const float y = min.y + (max.y - min.y - ImGui::GetFontSize()) * 0.5f;
++        draw->AddText(ImVec2(min.x + pad, y), colour, label);
++        int step = 0;
++        if (value)
++        {
++            const std::string text = focused ? std::string("<   ") + value + "   >" : std::string(value);
++            const float width = ImGui::CalcTextSize(text.c_str()).x;
++            draw->AddText(ImVec2(max.x - pad - width, y), colour, text.c_str());
++            if (focused)
++            {
++                if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft) ||
++                    ImGui::IsKeyPressed(ImGuiKey_LeftArrow))
++                    step = -1;
++                if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickRight) ||
++                    ImGui::IsKeyPressed(ImGuiKey_RightArrow))
++                    step = 1;
++                if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1) || ImGui::IsKeyPressed(ImGuiKey_PageUp))
++                    step = -10;
++                if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1) || ImGui::IsKeyPressed(ImGuiKey_PageDown))
++                    step = 10;
++            }
++            if (activated)
++                step = 1;
++        }
++        else if (activated)
++            step = 1;
++        ImGui::EndDisabled();
++        ImGui::PopID();
++        return enabled ? step : 0;
++    }
++}
 diff --git a/runtime/app/window.cpp b/runtime/app/window.cpp
 index bd740c8..221b665 100644
 --- a/runtime/app/window.cpp
@@ -562,6 +666,40 @@ index d274cc5..a010211 100644
          bool overlayShown() const;
          // What the game's devices should not get now: the keyboard (a binding being captured, a text field typed in),
          // the mouse (the settings window is open: the cursor is the panel's).
+diff --git a/runtime/include/bozo/app/settings_tabs.h b/runtime/include/bozo/app/settings_tabs.h
+index 4036ca2..a2c76a9 100644
+--- a/runtime/include/bozo/app/settings_tabs.h
++++ b/runtime/include/bozo/app/settings_tabs.h
+@@ -25,3 +25,29 @@ namespace bozo::app::ui
+     // A copy, in registration order.
+     std::vector<Tab> tabs();
+ }
++
++// Pages a port adds to the pause menu (the SettingsWindow binding: a gamepad's middle button, the handheld's Back key),
++// each a row of the menu's main page that opens it. A page draws its rows with row() (the menu's own look: steered with
++// the D-pad alone) on the window's thread; B goes back to the main page. Same threading rules as the tabs.
++namespace bozo::app::menu
++{
++    struct Page
++    {
++        std::string name;
++        std::function<void()> draw;
++    };
++
++    // A second registration under the same name replaces the first.
++    void registerPage(const std::string &name, std::function<void()> draw);
++    std::vector<Page> pages();
++
++    // One row: its label at the left and, for a setting, its value at the right ("<  value  >" when focused). Returns
++    // the change asked: -1 / +1 (D-pad, left stick or arrow keys left / right; A or a click: +1), -10 / +10 (LB / RB,
++    // Page Up / Page Down), or for a row without a value 1 when it is activated. Only inside the pause menu's window.
++    int row(const char *label, const char *value = nullptr, bool enabled = true);
++
++    // From a page's draw: close the menu (the game resumes) once this frame's rows are drawn.
++    void close();
++    // The menu's side: whether close() was called since the last call.
++    bool takeClose();
++}
 diff --git a/runtime/include/bozo/ee/dispatcher.h b/runtime/include/bozo/ee/dispatcher.h
 index b83e6ed..3e2fe69 100644
 --- a/runtime/include/bozo/ee/dispatcher.h
