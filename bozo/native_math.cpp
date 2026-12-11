@@ -2998,7 +2998,18 @@ bool nativeBattleIntegrator(R5900Context *c,Runtime *rt,uint32_t pc){
         for(unsigned i=0;i<4;++i)v[i]=vuSub(st.vf30[i],vuMul(vuAdd(vuAdd(vuAdd(st.rk[0][i],k2[i]),k3[i]),st.rk[3][i]),st.rk[4][i]));
         for(unsigned i=0;i<4;++i)s[i]=vuMul(v[i],v[i]);
         const uint32_t saved=_mm_getcsr();uint32_t f=0;const auto q=bozo::ps2f::rsqrt(one,vuAdd(vuAdd(vuAdd(s[0],s[1]),vuMul(one,s[2])),vuMul(one,s[3])),f);_mm_setcsr(saved);
-        VuWords out{};for(unsigned i=0;i<4;++i)out[i]=vuMul(v[i],q);st.vf3w=k3[3];st.rkLoaded=0;store(out);return true;}
+        VuWords out{};for(unsigned i=0;i<4;++i)out[i]=vuMul(v[i],q);
+        // A body spinning fast for the step (about 2 radians a step: the victory's scatter in slow motion, a slot 7
+        // battle on the Odin 2026-12-10) makes the RK4 stages blow up (k3, k4 to 1e20 and past): the squares saturate,
+        // RSQRT gives about 5e-20 and the "unit" quaternion comes out at 1.7 to 1e17, and the next frames' inertia,
+        // matrices and quaternions run away until a native check stops the game. Such a step keeps the body's
+        // orientation (vf30, made unit) instead: it stops turning for the step rather than flying apart.
+        {double n2=0;for(unsigned i=0;i<4;++i){const double x=std::bit_cast<float>(out[i]);n2+=x*x;}
+         if(!(n2>0.98 && n2<1.02)){double m2=0;for(unsigned i=0;i<4;++i){const double x=std::bit_cast<float>(st.vf30[i]);m2+=x*x;}
+            if(m2>0 && std::isfinite(m2)){const double r=1/std::sqrt(m2);for(unsigned i=0;i<4;++i)out[i]=std::bit_cast<uint32_t>(float(std::bit_cast<float>(st.vf30[i])*r));}
+            else out={0,0,0,one};
+            static unsigned said=0;if(said++<4)std::fprintf(stderr,"[vp2s:math] battle body step blew up (|q|^2 %g): kept its orientation\n",n2);}}
+        st.vf3w=k3[3];st.rkLoaded=0;store(out);return true;}
     if(role=="J2"){st.vf2=vuWords(rt,reg(word));st.jLoaded=false;return true;}
     if(role=="J1"){const auto p=vuWords(rt,reg(word));auto rows=battleRowPoints().find(rt);
         if(rows==battleRowPoints().end())throw fail("distance without its row point");const auto &v15=rows->second.out;
