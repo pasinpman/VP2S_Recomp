@@ -1800,6 +1800,8 @@ int main(int argc,char **argv) {
                 step("depth probes");if(!a.loading() || !a.atEnd())host.depthProbes.serialize(a);
                 step("scene");host.scene.serialize(a,&dispatcher.runtime());
                 step("debug fonts");host.fonts.serialize(a,host.textures);
+                // Added 2026-12-10: an older state's section ends here (its generated meshes have no sections).
+                step("mesh sections");if(!a.loading() || !a.atEnd())host.models.serializeSections(a);
                 // A load during a movie: its picture (the renderer's backdrop) and streams end with it.
                 if(a.loading() && host.mediaBuffers.playing()){host.mediaBuffers.forget();bozo::render::Renderer::instance().clearBackdrop();}
                 step("done");},

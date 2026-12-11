@@ -48,6 +48,21 @@ float vuReciprocal(float d){
 float vuClampedProduct(float a,float b){volatile float value=a*b;const float v=value;
     if(std::isinf(v))return std::bit_cast<float>((std::bit_cast<uint32_t>(v)&0x80000000u)|0x7f7fffffu);
     return pairNormal(v);}
+// A 0x720 quaternion as the VU takes it (2026-12-10: a battle on the Odin stopped on one): an exponent of 255 or a
+// component past 1e8 was a stop ("unqualified"); the VU has no infinities, so such a component is clamped to +-max
+// and the rotation's products saturate (vuQuaternionMatrix) instead. Said once per site in the log.
+void vuQuaternionInput(float (&values)[4],int site){
+    bool odd=false;
+    for(float &f:values){const auto b=std::bit_cast<uint32_t>(f),m=b&0x7fffffff;
+        if(m>=0x7f800000){f=std::bit_cast<float>((b&0x80000000u)|0x7f7fffffu);odd=true;}else if(m>std::bit_cast<uint32_t>(1.e8f))odd=true;}
+    static std::set<int> said;
+    if(odd && said.insert(site).second)std::fprintf(stderr,"[vp2s:math] 0x720 quaternion out of range at line %d (%g %g %g %g): clamped\n",site,values[0],values[1],values[2],values[3]);}
+vp2s::math::Matrix vuQuaternionMatrix(__m128 input){
+    auto m=vp2s::math::quaternionMatrix(input);
+    for(auto &row:m){float v[4];std::memcpy(v,&row,16);bool fixed=false;
+        for(float &f:v){const auto b=std::bit_cast<uint32_t>(f);if((b&0x7f800000)==0x7f800000){f=(b&0x7fffff)?0.f:std::bit_cast<float>((b&0x80000000u)|0x7f7fffffu);fixed=true;}}
+        if(fixed)std::memcpy(&row,v,16);}
+    return m;}
 void pairQualified(float v){const auto b=std::bit_cast<uint32_t>(v),e=b&0x7f800000;
     if(e==0x7f800000 || (!e && (b&0x7fffff)))throw std::runtime_error("unqualified native geometric input");}
 // A VU0 word with the engine's PS2 float definitions (ps2f): nearest-even
@@ -3113,8 +3128,8 @@ bool nativeBattleBurst(R5900Context *c,Runtime *rt,uint32_t pc){
     if(index<4){
         if(index==0){if(!st.turned)throw std::runtime_error("native battle burst turn without its quaternion");
             float values[4];std::memcpy(values,st.q.data(),16);
-            for(float f:values){const auto m=std::bit_cast<uint32_t>(f)&0x7fffffff;if(m>=0x7f800000 || m>std::bit_cast<uint32_t>(1.e8f))throw std::runtime_error("unqualified 0x720 quaternion");}
-            __m128 input;std::memcpy(&input,values,16);const auto rotation=math::quaternionMatrix(input);
+            vuQuaternionInput(values,__LINE__);
+            __m128 input;std::memcpy(&input,values,16);const auto rotation=vuQuaternionMatrix(input);
             for(unsigned r=0;r<3;++r)std::memcpy(st.b[r].data(),&rotation[r],16);
             st.b[3]=vuWords(rt,c->r[29].uw[0]+0xc0);st.rows=0;}
         else if(st.rows!=(1u<<index)-1)throw std::runtime_error("native battle burst rows loaded out of order");
@@ -3170,8 +3185,8 @@ bool nativeBattleUnitFrame(R5900Context *c,Runtime *rt,uint32_t pc){
     if(index<4){
         if(index==0){if(!st.turned)throw std::runtime_error("native battle unit frame without its quaternion");
             float values[4];std::memcpy(values,st.q.data(),16);
-            for(float f:values){const auto m=std::bit_cast<uint32_t>(f)&0x7fffffff;if(m>=0x7f800000 || m>std::bit_cast<uint32_t>(1.e8f))throw std::runtime_error("unqualified 0x720 quaternion");}
-            __m128 input;std::memcpy(&input,values,16);const auto rotation=math::quaternionMatrix(input);
+            vuQuaternionInput(values,__LINE__);
+            __m128 input;std::memcpy(&input,values,16);const auto rotation=vuQuaternionMatrix(input);
             for(unsigned r=0;r<3;++r)std::memcpy(st.b[r].data(),&rotation[r],16);
             st.b[3]=vuWords(rt,c->r[29].uw[0]+0xe0);st.rows=0;}
         else if(st.rows!=(1u<<index)-1)throw std::runtime_error("native battle unit frame rows loaded out of order");
@@ -4564,8 +4579,8 @@ bool nativeAttachedMatrix484130(R5900Context *c,Runtime *rt,uint32_t pc){
     if(pc==0x484264){
         if(at()!=c->r[16].uw[0]+0x30)throw std::runtime_error("native attached matrix quaternion escaped its unit");
         float values[4];std::memcpy(values,record(rt,at(),16),16);
-        for(float f:values){const auto m=std::bit_cast<uint32_t>(f)&0x7fffffff;if(m>=0x7f800000 || m>std::bit_cast<uint32_t>(1.e8f))throw std::runtime_error("unqualified 0x720 quaternion");}
-        __m128 input;std::memcpy(&input,values,16);const auto rotation=math::quaternionMatrix(input);
+        vuQuaternionInput(values,__LINE__);
+        __m128 input;std::memcpy(&input,values,16);const auto rotation=vuQuaternionMatrix(input);
         for(unsigned r=0;r<4;++r)std::memcpy(st.b[r].data(),&rotation[r],16);
         st.turned=true;st.rows=0;return true;}
     if(pc==0x48426c)return true;
@@ -9440,8 +9455,8 @@ bool nativeQuaternionIdiom(R5900Context *c,Runtime *rt,uint32_t pc){
         if(pc==cfc){c->r[9].ud[0]=0;return true;}
         if(!capture.loaded || capture.load!=load)throw std::runtime_error(std::format("native 0x720 quaternion at {:x} stored without its load",load));
         float values[4];std::memcpy(values,capture.quaternion.data(),16);
-        for(float f:values){const auto m=std::bit_cast<uint32_t>(f)&0x7fffffff;if(m>=0x7f800000 || m>std::bit_cast<uint32_t>(1.e8f))throw std::runtime_error("unqualified 0x720 quaternion");}
-        __m128 input;std::memcpy(&input,values,16);const auto result=math::quaternionMatrix(input);const unsigned row=(pc-store)/4;
+        vuQuaternionInput(values,__LINE__);
+        __m128 input;std::memcpy(&input,values,16);const auto result=vuQuaternionMatrix(input);const unsigned row=(pc-store)/4;
         std::memcpy(record(rt,c->r[(s[row]>>21)&31].uw[0]+16*row,16),&result[row],16);if(row==2)capture.loaded=false;return true;
     }
     return false;
@@ -9485,8 +9500,8 @@ bool nativeCameraOffset(R5900Context *c,Runtime *rt,uint32_t pc){
     if(offset!=0x60)return true;   // arithmetic: folded into the store
     if(st.loaded!=2 || c->r[v->storeReg].uw[0]!=stack+v->point)throw std::runtime_error("native camera offset stored without its inputs");
     float values[4];std::memcpy(values,st.quaternion.data(),16);
-    for(float f:values){const auto m=std::bit_cast<uint32_t>(f)&0x7fffffff;if(m>=0x7f800000 || m>std::bit_cast<uint32_t>(1.e8f))throw std::runtime_error("unqualified 0x720 quaternion");}
-    __m128 input;std::memcpy(&input,values,16);const auto rows=math::quaternionMatrix(input);
+    vuQuaternionInput(values,__LINE__);
+    __m128 input;std::memcpy(&input,values,16);const auto rows=vuQuaternionMatrix(input);
     constexpr uint32_t one=0x3f800000u;VuWords out=vuWords(rt,stack+v->point);
     for(unsigned r=0;r<3;++r){uint32_t row[4];std::memcpy(row,&rows[r],16);VuWords p{};for(unsigned i=0;i<4;++i)p[i]=vuMul(row[i],st.v[i]);
         const unsigned a=r==0?0:r==1?1:2,b=r==0?1:r==1?0:1,cc=r==0?2:r==1?2:0;
@@ -11590,8 +11605,8 @@ bool nativeSlotTurnPoint(R5900Context *c,Runtime *rt,uint32_t pc){
     if(offset!=0x60)return true;
     if(!st.q_ || !st.p_)throw std::runtime_error("native slot turn point stored without its loads");
     float values[4];std::memcpy(values,st.q.data(),16);
-    for(float f:values){const auto m=std::bit_cast<uint32_t>(f)&0x7fffffff;if(m>=0x7f800000 || m>std::bit_cast<uint32_t>(1.e8f))throw std::runtime_error("unqualified 0x720 quaternion");}
-    __m128 input;std::memcpy(&input,values,16);const auto rotation=math::quaternionMatrix(input);
+    vuQuaternionInput(values,__LINE__);
+    __m128 input;std::memcpy(&input,values,16);const auto rotation=vuQuaternionMatrix(input);
     const uint32_t one=0x3f800000u;constexpr unsigned order[3][4]={{0,1,2,3},{1,0,2,3},{2,1,0,3}};uint32_t out[3];
     for(unsigned k=0;k<3;++k){VuWords row;std::memcpy(row.data(),&rotation[k],16);uint32_t t[4];for(unsigned i=0;i<4;++i)t[i]=vuMul(row[i],st.p[i]);
         out[k]=vuAdd(vuAdd(vuAdd(t[order[k][0]],t[order[k][1]]),vuMul(one,t[order[k][2]])),vuMul(one,t[order[k][3]]));}

@@ -64,6 +64,13 @@ void NativeModels::serialize(bozo::state::Archive &a){
         for(uint64_t i=0;i<n;++i){uint32_t at=0;st::io(a,at);auto m=std::make_shared<Mesh>();mesh(*m);auto &g=generated[at];g.mesh=std::move(m);st::io(a,g.bytes);}}
     else for(auto &[at,g]:generated){uint32_t key=at;st::io(a,key);Mesh copy=*g.mesh;mesh(copy);st::io(a,g.bytes);}
 }
+void NativeModels::serializeSections(bozo::state::Archive &a){
+    namespace st=bozo::state;
+    auto n=st::count(a,generated.size());
+    if(a.loading())for(uint64_t i=0;i<n;++i){uint32_t at=0;st::io(a,at);auto q=st::count(a,0);std::vector<std::pair<uint32_t,uint32_t>> s(q);
+        for(auto &[o,w]:s)st::fields(a,o,w);if(const auto g=generated.find(at);g!=generated.end())g->second.sections=std::move(s);}
+    else for(auto &[at,g]:generated){uint32_t key=at;st::io(a,key);st::count(a,g.sections.size());for(auto [o,w]:g.sections)st::fields(a,o,w);}
+}
 namespace {
 struct Reader {
     std::vector<uint8_t> data;size_t at=0;
@@ -740,7 +747,7 @@ NativeModelSubmission NativeModels::capture(Runtime *rt,NativeAssets &assets,Nat
             // published mesh was, from the same sections.
             if(const auto iterator=word(object+0x644);iterator>=0x100000 && iterator<0x2000000-0x18 && !(iterator&3)){
                 const auto packets=word(iterator+0x14);
-                if(packets && (packets==word(object+0x630) || packets==word(object+0x634)) && !(packets&15) && packets>=0x100000 && packets<0x2000000-0x68
+                if(packets && !g->second.sections.empty() && (packets==word(object+0x630) || packets==word(object+0x634)) && !(packets&15) && packets>=0x100000 && packets<0x2000000-0x68
                    && word(packets+0x34)==count && word(packets+0x60)==word(model+0x60) && word(packets+0x64)==word(model+0x64)){
                     const auto copy=packets+(mesh-model);const auto bytes=uint32_t(g->second.bytes.size());
                     const auto *live=rt->memory.hostPointer(copy,bytes);if(!live)throw std::runtime_error("native working-copy generated mesh unmapped");

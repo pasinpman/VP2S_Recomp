@@ -123,6 +123,9 @@ public:
     // Save states: the generated meshes (told once, at publication) are saved; the
     // disc packs are an immutable cache of converted disc files and stay.
     void serialize(bozo::state::Archive &);
+    // The generated meshes' sections (added after serialize's layout: a state saved before has none, and the
+    // working copy is then drawn from the published mesh).
+    void serializeSections(bozo::state::Archive &);
 };
 class ModelOwner {
 public:
