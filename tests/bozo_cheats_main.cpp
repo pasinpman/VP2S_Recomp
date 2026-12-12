@@ -102,13 +102,15 @@ int main(){try{
     check(word(rt,inventory+4*0xe7)==((1u<<24)|(50u<<16)|0xe7u) && cheats.counts[0xe7]==50,"give 50");
     cheats.giveCount=0;cheats.giveItem=0xe7;vp2s::applyNativeCheats(&rt);check(word(rt,inventory+4*0xe7)==0xe7 && cheats.counts[0xe7]==0,"remove");
     cheats.giveCount=99;cheats.giveItem=0x10;vp2s::applyNativeCheats(&rt);check(((word(rt,inventory+0x40)>>16)&0xff)==1,"the item's stack limit");
-    // EXP x3: a gain of 30 becomes 90 under the flags checksum; no gain, no write.
-    cheats.expMultiplier=3;vp2s::applyNativeCheats(&rt);   // primes the watcher
-    const uint32_t r=persistent;put(rt,r+4,150^kExpKey);put(rt,r+0x14,flagsCheck(rt,r));   // the game grants 30
-    vp2s::applyNativeCheats(&rt);
-    check((word(rt,r+4)^kExpKey)==210 && flagsCheck(rt,r)==word(rt,r+0x14),"EXP gain multiplied under the flags checksum");
-    check((word(rt,r+0x144)^kExpKey)==80,"the other member's EXP untouched");
-    vp2s::applyNativeCheats(&rt);check((word(rt,r+4)^kExpKey)==210,"no second multiplication");
+    // EXP x3: the live enemy's 880 becomes 2640 under its flags checksum (the victory then grants it); applied once;
+    // the multiplier back to 1 puts its own back; the party's EXP is never touched.
+    put(rt,liveRecord+4,880^kExpKey);put(rt,liveRecord+0x14,flagsCheck(rt,liveRecord));
+    const uint32_t partyExp=word(rt,persistent+4);
+    cheats.expMultiplier=3;vp2s::applyNativeCheats(&rt);
+    check((word(rt,liveRecord+4)^kExpKey)==2640 && flagsCheck(rt,liveRecord)==word(rt,liveRecord+0x14),"enemy EXP multiplied under the flags checksum");
+    vp2s::applyNativeCheats(&rt);check((word(rt,liveRecord+4)^kExpKey)==2640,"no second multiplication");
+    cheats.expMultiplier=1;vp2s::applyNativeCheats(&rt);check((word(rt,liveRecord+4)^kExpKey)==880,"multiplier 1 restores the enemy's own EXP");
+    check(word(rt,persistent+4)==partyExp,"the party's EXP untouched");
     std::printf("cheats: health, weak enemies, money, items and EXP keep the game's checksums; nothing written with cheats off\n");
     return 0;
 }catch(const std::exception &e){std::fprintf(stderr,"%s\n",e.what());return 1;}}

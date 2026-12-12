@@ -642,10 +642,21 @@ index 7ba95cf..8fdf692 100644
          {
              void **&p;
 diff --git a/runtime/host/free_host.cpp b/runtime/host/free_host.cpp
-index 5ed54f8..660b207 100644
+index 5ed54f8..9e09457 100644
 --- a/runtime/host/free_host.cpp
 +++ b/runtime/host/free_host.cpp
-@@ -833,6 +833,10 @@ namespace bozo::host
+@@ -673,7 +673,9 @@ namespace bozo::host
+             const double field = static_cast<double>(d_->kernel().field());
+             if (lastHostClockNs_ != 0 && nowNs > lastHostClockNs_)
+             {
+-                const double host = static_cast<double>(nowNs - lastHostClockNs_) * 1e-9 * static_cast<double>(port::kEeClockHz);
++                // A frame gone longer than 0.1 s (the app suspended, the device asleep, a debugger) counts as 0.1 s: charged
++                // in full, an Android device woken after minutes ran the game five times as fast until it caught up.
++                const double host = std::min(static_cast<double>(nowNs - lastHostClockNs_) * 1e-9, 0.1) * static_cast<double>(port::kEeClockHz);
+                 hostClockLag_ = std::max(hostClockLag_ + host - static_cast<double>(d_->now(ctx) - lastFrameCycle_), -2.0 * field);
+                 if (hostClockLag_ > 2.0 * field)
+                 {
+@@ -833,6 +835,10 @@ namespace bozo::host
                  }
                  serializeAll(file);
                  report(true, std::format("loaded {} (frame {})", load, stats_.frames));

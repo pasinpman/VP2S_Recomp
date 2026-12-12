@@ -1,3 +1,4 @@
+#include <map>
 #include "native_cheats.h"
 #include "native_env.h"
 #include "native_camp_cheats.h"
@@ -97,28 +98,6 @@ static void applyItems(Runtime *rt){
     for(unsigned i=0;i<NativeCheats::kItems;++i){uint32_t slot=0;readWord(rt,inventory+4*i,slot);cheats.counts[i]=(slot&0xffff)==i?uint8_t(slot>>16):0;}
     cheats.inventoryKnown=true;
 }
-// EXP: the persistent party records ([1d3694] + i*0x140, party kind, valid flags checksum +14 = +1c ^ (+04 ^ (+62 +
-// +30))). A rise since the last frame is multiplied; +04 and +14 are rewritten as the game rewrites them.
-static void applyExp(Runtime *rt){
-    static std::array<int64_t,32> last{};static bool primed=false;
-    auto &cheats=nativeCheats();uint32_t first;if(!readWord(rt,0x1d3694,first)){primed=false;return;}
-    const int multiplier=std::clamp(cheats.expMultiplier.load(),1,100);
-    for(unsigned i=0;i<last.size();++i){
-        const uint32_t record=first+i*0x140;uint32_t exp,check,salt,extra;
-        const auto *kind=rt->memory.hostPointer(record+0x5a,1);const auto *flags=rt->memory.hostPointer(record+0x62,2);
-        if(!kind || !flags || ((*kind^party::kKindKey)&3)!=1 || !readWord(rt,record+4,exp) || !readWord(rt,record+0x14,check) ||
-           !readWord(rt,record+0x1c,salt) || !readWord(rt,record+0x30,extra)){last[i]=-1;continue;}
-        uint16_t f;std::memcpy(&f,flags,2);
-        const auto flagsCheck=[&](uint32_t e){return salt^(e^(uint32_t(f)+extra));};
-        if(flagsCheck(exp)!=check){last[i]=-1;continue;}
-        int64_t value=exp^party::kExpKey;
-        if(primed && last[i]>=0 && value>last[i] && multiplier>1){
-            value=std::min<int64_t>(last[i]+(value-last[i])*multiplier,99999999);
-            const uint32_t encoded=uint32_t(value)^party::kExpKey;writeWord(rt,record+4,encoded);writeWord(rt,record+0x14,flagsCheck(encoded));}
-        last[i]=value;
-    }
-    primed=true;
-}
 // The scene's pointer to the running battle (class 16f7a0): its address in the scene, or 0 outside battle.
 static uint32_t battleSlot(Runtime *rt){
     uint32_t scene,object,vtable;if(!readWord(rt,0x1d366c,scene) || scene<0x100000 || scene>=0x2000000)return 0;
@@ -147,9 +126,35 @@ static void weakenEnemies(Runtime *rt,uint32_t target){
         auto *writable=rt->memory.hostPointer(record+0x62,2);std::memcpy(writable,&fallen,2);writeWord(rt,record+0x14,salt^(exp^(uint32_t(fallen)+extra)));
     }
 }
+// EXP: each live enemy's EXP (its record +04, under the flags checksum +14 = +1c ^ (+04 ^ (+62 + +30))) is the
+// multiplier times its own, so the game's victory grants the larger EXP through its own path and levels the party up
+// as it does. (Multiplying the party's EXP after a gain, as before, left it past the next level with the level
+// unchanged: a negative "EXP to next level", then several levels at the next gain; a load or another rise was
+// multiplied too.) Each record's own EXP is kept while the battle lasts, so a change of the multiplier applies to it.
+static void multiplyEnemyExp(Runtime *rt){
+    struct Seen{uint32_t own,written;};static std::map<uint32_t,Seen> seen;static uint32_t battle=0;
+    uint32_t table=0;const auto slot=battleSlot(rt);
+    if(!slot || !readWord(rt,slot,table) || table!=battle){seen.clear();battle=slot?table:0;if(!slot)return;}
+    const int multiplier=std::clamp(nativeCheats().expMultiplier.load(),1,10);
+    for(unsigned i=0;i<8;++i){
+        uint32_t unit,record,exp,check,salt,extra;
+        if(!readWord(rt,table+0x44+4*i,unit) || !unit || !readWord(rt,unit+party::kUnitRecord,record) || record<0x100000 || record>=0x2000000)continue;
+        const auto *kind=rt->memory.hostPointer(record+0x5a,1);const auto *flags=rt->memory.hostPointer(record+0x62,2);
+        if(!kind || !flags || ((*kind^party::kKindKey)&3)!=2)continue;
+        if(!readWord(rt,record+4,exp) || !readWord(rt,record+0x14,check) || !readWord(rt,record+0x1c,salt) || !readWord(rt,record+0x30,extra))continue;
+        uint16_t f;std::memcpy(&f,flags,2);
+        const auto flagsCheck=[&](uint32_t e){return salt^(e^(uint32_t(f)+extra));};
+        if(flagsCheck(exp)!=check)continue;
+        auto it=seen.find(record);
+        if(it==seen.end() || it->second.written!=exp){if(multiplier==1 && it==seen.end())continue;it=seen.insert_or_assign(record,Seen{exp^party::kExpKey,exp}).first;}
+        const uint32_t want=uint32_t(std::min<uint64_t>(uint64_t(it->second.own)*uint64_t(multiplier),9999999u))^party::kExpKey;
+        if(want!=exp){writeWord(rt,record+4,want);writeWord(rt,record+0x14,flagsCheck(want));}
+        it->second.written=want;
+    }
+}
 void applyNativeCheats(Runtime *rt){
     if(!rt)return;
-    applyMoney(rt);applyItems(rt);applyExp(rt);applyCampCheatsTable(rt);
+    applyMoney(rt);applyItems(rt);multiplyEnemyExp(rt);applyCampCheatsTable(rt);
     if(nativeCheats().defeatEnemies)weakenEnemies(rt,0);
     else if(nativeCheats().weakEnemies)weakenEnemies(rt,1);
     // Diagnostic only (VP2S_BOZO_TRACE_PARTY_FLAGS=1): each party battle record's flags (+62 ^ a9c3) and HP when they change.
