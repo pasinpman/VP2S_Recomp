@@ -24,6 +24,36 @@ BozoEngine 0.7.31: Android (OpenGL ES 3.0, arm64) support for the VP2S Android p
 Apply after the display-pacing patch, on a fresh fetch:
   git apply -p1 --directory=external/BozoEngine patches/bozo_engine/0.7.31-android.patch
 
+diff --git a/runtime/app/device_pad.cpp b/runtime/app/device_pad.cpp
+index 5bd9d84..8e76b09 100644
+--- a/runtime/app/device_pad.cpp
++++ b/runtime/app/device_pad.cpp
+@@ -150,6 +150,25 @@ namespace bozo::app
+                     {
+                         m.gamepads[static_cast<size_t>(place)] = g;
+                         m.ids[static_cast<size_t>(place)] = event.gdevice.which;
++#ifdef __ANDROID__
++                        // Android's own mapping keeps the first 16 of its buttons: a handheld's rear buttons (the
++                        // AYN Odin 3's L4 / R4 send BUTTON_C / BUTTON_Z, SDL's raw buttons 17 / 18) never reached the
++                        // gamepad, so they could not be bound. They become the left and right paddles.
++                        if (SDL_Joystick *j = SDL_GetGamepadJoystick(g); j && SDL_GetNumJoystickButtons(j) > 18)
++                            if (char *mapping = SDL_GetGamepadMapping(g))
++                            {
++                                std::string text = mapping;
++                                SDL_free(mapping);
++                                if (text.find("paddle1:") == std::string::npos && text.find("paddle2:") == std::string::npos)
++                                {
++                                    if (!text.empty() && text.back() != ',')
++                                        text += ',';
++                                    text += "paddle2:b17,paddle1:b18,";
++                                    if (SDL_SetGamepadMapping(event.gdevice.which, text.c_str()))
++                                        std::fprintf(stderr, "[pad] rear buttons (raw 17 / 18) mapped as the left / right paddles\n");
++                                }
++                            }
++#endif
+                         m.listChanged = true;
+                     }
+                     else
 diff --git a/runtime/app/panel.cpp b/runtime/app/panel.cpp
 index 8dbc919..eb66ee6 100644
 --- a/runtime/app/panel.cpp
