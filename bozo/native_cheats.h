@@ -40,9 +40,10 @@ namespace party {
 constexpr uint32_t kHpKey=0x1c6f7603,kMaxHpKey=0x7db9fc97,kBaseMaxHpKey=0x358ff46b,kFlagsKey=0xa9c3;
 constexpr uint8_t kLevelKey=0xb9,kKindKey=0x65;
 constexpr uint32_t kMoneyKey=0x37ce67a3,kMoneyMax=99999999;
-// Magic crystals: the general record's +74 ^ 6d7e3cf5, low 17 bits (the setter at 2c0770 keeps the bits above; at most
-// 99 999), under the record's hash +18 like the money.
-constexpr uint32_t kCrystalsKey=0x6d7e3cf5,kCrystalsMask=0x1ffff,kCrystalsMax=99999;
+// Magic crystals (the menu's crystal count): the general record's +78, bits 14..30, hold the count + 18 935 (the setter
+// at 2c0ad0, the menu's reader at 4608fc sign-extends those 17 bits), under the record's hash +18 like the money. The
+// setter allows 99 999, but above 46 600 the field's top bit is set and the menu reads it negative: the cheat stops there.
+constexpr uint32_t kCrystalsShift=14,kCrystalsMask=0x1ffffu<<kCrystalsShift,kCrystalsBias=18935,kCrystalsMax=46600;
 // Inventory: [35ec18] -> one u32 per item id, (flag 1 << 24) | (count << 16) | id, unencoded. Item table: [35ec08],
 // 0x38 bytes per item, +30 its stack limit (99 for most).
 constexpr uint32_t kExpKey=0x6cdf397e;   // +04, under the flags checksum +14

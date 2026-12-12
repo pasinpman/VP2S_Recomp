@@ -97,11 +97,13 @@ int main(){try{
     cheats.setMoney=123456;vp2s::applyNativeCheats(&rt);
     check((word(rt,general+0x6c)^kMoneyKey)==123456 && generalHash(rt,general)==word(rt,general+0x18) && cheats.money==123456,"money under its hash");
     cheats.setMoney=1000000000;vp2s::applyNativeCheats(&rt);check((word(rt,general+0x6c)^kMoneyKey)==99999999,"money cap");
-    // Magic crystals: 35 becomes 500 under the hash, the bits above the count kept; above the cap clamps to 99 999.
-    put(rt,general+0x74,(0x00040023u)^kCrystalsKey);put(rt,general+0x18,generalHash(rt,general));vp2s::applyNativeCheats(&rt);check(cheats.crystals==35,"crystals read");
-    cheats.setCrystals=500;vp2s::applyNativeCheats(&rt);
-    check((word(rt,general+0x74)^kCrystalsKey)==0x000401f4u && generalHash(rt,general)==word(rt,general+0x18) && cheats.crystals==500,"crystals under the hash");
-    cheats.setCrystals=1000000;vp2s::applyNativeCheats(&rt);check(((word(rt,general+0x74)^kCrystalsKey)&kCrystalsMask)==99999,"crystals cap");
+    // Magic crystals: +78 0x93099caf is 559 (Patrick's save); 559 becomes 1000 under the hash, the other bits kept; the cap
+    // is 46 600, the most the menu reads as positive.
+    put(rt,general+0x78,0x93099cafu);put(rt,general+0x18,generalHash(rt,general));vp2s::applyNativeCheats(&rt);check(cheats.crystals==559,"crystals read");
+    cheats.setCrystals=1000;vp2s::applyNativeCheats(&rt);
+    check((word(rt,general+0x78)&~kCrystalsMask)==(0x93099cafu&~kCrystalsMask) && ((word(rt,general+0x78)&kCrystalsMask)>>kCrystalsShift)==1000+kCrystalsBias &&
+          generalHash(rt,general)==word(rt,general+0x18) && cheats.crystals==1000,"crystals under the hash");
+    cheats.setCrystals=1000000;vp2s::applyNativeCheats(&rt);check(cheats.crystals==46600 && !(word(rt,general+0x78)&0x40000000u),"crystals cap");
     // Items: 50 Union Plumes (id e7), then removed; an item whose limit is 1 takes 1.
     cheats.giveCount=50;cheats.giveItem=0xe7;vp2s::applyNativeCheats(&rt);
     check(word(rt,inventory+4*0xe7)==((1u<<24)|(50u<<16)|0xe7u) && cheats.counts[0xe7]==50,"give 50");

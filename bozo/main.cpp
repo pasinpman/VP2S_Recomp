@@ -1982,7 +1982,7 @@ int main(int argc,char **argv) {
                 ImGui::SameLine();if(ImGui::Button("Set money"))cheats.setMoney=wanted;
                 static int wantedCrystals=9999;const auto crystals=cheats.crystals.load();
                 if(crystals>=0)ImGui::Text("Magic crystals: %lld",(long long)crystals);else ImGui::TextDisabled("Magic crystals: not loaded yet");
-                ImGui::SetNextItemWidth(160);ImGui::InputInt("##crystals",&wantedCrystals,10,1000);wantedCrystals=std::clamp(wantedCrystals,0,99999);
+                ImGui::SetNextItemWidth(160);ImGui::InputInt("##crystals",&wantedCrystals,10,1000);wantedCrystals=std::clamp(wantedCrystals,0,int(vp2s::party::kCrystalsMax));
                 ImGui::SameLine();if(ImGui::Button("Set crystals"))cheats.setCrystals=wantedCrystals;
                 ImGui::Separator();
                 // Items: names from tools/vp2_item_names.py (build_usa/bozo/item_names.txt, from your disc).
@@ -2074,13 +2074,13 @@ int main(int argc,char **argv) {
                 {const auto label=money>=0?std::format("Give money (now {})",money):std::string("Give money (not loaded yet)");
                     if(menu::row(label.c_str(),nullptr,money>=0))cheats.setMoney=std::min<int64_t>(99999999,amountAt==4?99999999:money+kAmounts[amountAt]);}
                 ImGui::SeparatorText("Magic crystals");
-                static const int64_t kCrystalAmounts[]={10,100,1000,99999};
+                static const int64_t kCrystalAmounts[]={10,100,1000,vp2s::party::kCrystalsMax};
                 static int crystalAt=1;
                 const auto crystals=cheats.crystals.load();
                 {const auto text=crystalAt==3?std::string("to the maximum"):std::format("+{}",kCrystalAmounts[crystalAt]);
                     if(const int step=menu::row("Crystals",text.c_str()))crystalAt=std::clamp(crystalAt+(step>0?1:-1),0,3);}
                 {const auto label=crystals>=0?std::format("Give crystals (now {})",crystals):std::string("Give crystals (not loaded yet)");
-                    if(menu::row(label.c_str(),nullptr,crystals>=0))cheats.setCrystals=std::min<int64_t>(99999,crystalAt==3?99999:crystals+kCrystalAmounts[crystalAt]);}
+                    if(menu::row(label.c_str(),nullptr,crystals>=0))cheats.setCrystals=std::min<int64_t>(vp2s::party::kCrystalsMax,crystalAt==3?vp2s::party::kCrystalsMax:crystals+kCrystalAmounts[crystalAt]);}
                 ImGui::SeparatorText("Items");
                 static const std::vector<std::pair<int,std::string>> items=[]{std::vector<std::pair<int,std::string>> v;
                     std::ifstream in(std::filesystem::path(VP2S_BOZO_IMAGES).parent_path()/"item_names.txt");int id=0;
