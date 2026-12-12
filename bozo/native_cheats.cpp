@@ -83,6 +83,11 @@ static void applyMoney(Runtime *rt){
     const auto wanted=cheats.setMoney.exchange(-1);
     if(wanted>=0){value=uint32_t(std::min<int64_t>(wanted,party::kMoneyMax))^party::kMoneyKey;writeWord(rt,record+0x6c,value);writeWord(rt,record+0x18,generalHash(rt,record));}
     cheats.money=value^party::kMoneyKey;
+    uint32_t stored;if(!readWord(rt,record+0x74,stored)){cheats.crystals=-1;return;}
+    const auto crystals=cheats.setCrystals.exchange(-1);
+    if(crystals>=0){const uint32_t plain=((stored^party::kCrystalsKey)&~party::kCrystalsMask)|uint32_t(std::min<int64_t>(crystals,party::kCrystalsMax));
+        stored=plain^party::kCrystalsKey;writeWord(rt,record+0x74,stored);writeWord(rt,record+0x18,generalHash(rt,record));}
+    cheats.crystals=(stored^party::kCrystalsKey)&party::kCrystalsMask;
 }
 // Items: a requested count written into the item's inventory slot (0 empties it), at most the item's own stack
 // limit; then the counts read back for the panel. The slots are checked to be the identity layout first.
