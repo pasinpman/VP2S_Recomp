@@ -1997,16 +1997,16 @@ int main(int argc,char **argv) {
                 bool weak=cheats.weakEnemies;
                 if(ImGui::Checkbox("Weak enemies (1 HP, in battle)",&weak))cheats.weakEnemies=weak;
                 ImGui::TextDisabled("Live party members return to full HP every frame; the records' anti-cheat checksums are rewritten as the game does.");
-                int multiplier=cheats.expMultiplier;ImGui::SetNextItemWidth(160);
+                int multiplier=cheats.expMultiplier;ImGui::SetNextItemWidth(ImGui::GetFontSize()*160.0f/15.0f);
                 if(ImGui::SliderInt("EXP multiplier",&multiplier,1,10,"x%d"))cheats.expMultiplier=multiplier;
                 ImGui::Separator();
                 static int wanted=99999999;const auto money=cheats.money.load();
                 if(money>=0)ImGui::Text("Money (OTH): %lld",(long long)money);else ImGui::TextDisabled("Money (OTH): not loaded yet");
-                ImGui::SetNextItemWidth(160);ImGui::InputInt("##money",&wanted,1000,100000);wanted=std::clamp(wanted,0,99999999);
+                ImGui::SetNextItemWidth(ImGui::GetFontSize()*160.0f/15.0f);ImGui::InputInt("##money",&wanted,1000,100000);wanted=std::clamp(wanted,0,99999999);
                 ImGui::SameLine();if(ImGui::Button("Set money"))cheats.setMoney=wanted;
                 static int wantedCrystals=9999;const auto crystals=cheats.crystals.load();
                 if(crystals>=0)ImGui::Text("Magic crystals: %lld",(long long)crystals);else ImGui::TextDisabled("Magic crystals: not loaded yet");
-                ImGui::SetNextItemWidth(160);ImGui::InputInt("##crystals",&wantedCrystals,10,1000);wantedCrystals=std::clamp(wantedCrystals,0,int(vp2s::party::kCrystalsMax));
+                ImGui::SetNextItemWidth(ImGui::GetFontSize()*160.0f/15.0f);ImGui::InputInt("##crystals",&wantedCrystals,10,1000);wantedCrystals=std::clamp(wantedCrystals,0,int(vp2s::party::kCrystalsMax));
                 ImGui::SameLine();if(ImGui::Button("Set crystals"))cheats.setCrystals=wantedCrystals;
                 ImGui::Separator();
                 // Items: names from tools/vp2_item_names.py (build_usa/bozo/item_names.txt, from your disc).
@@ -2016,7 +2016,7 @@ int main(int argc,char **argv) {
                 if(names.empty()){ImGui::TextDisabled("Items: no item_names.txt (run tools/vp2_item_names.py)");return;}
                 if(!cheats.inventoryKnown){ImGui::TextDisabled("Items: the inventory is not loaded yet");return;}
                 static char search[64]="";static int selected=-1,amount=99;
-                ImGui::SetNextItemWidth(240);ImGui::InputTextWithHint("##search","Search items",search,sizeof search);
+                ImGui::SetNextItemWidth(ImGui::GetFontSize()*240.0f/15.0f);ImGui::InputTextWithHint("##search","Search items",search,sizeof search);
                 std::string needle=search;std::transform(needle.begin(),needle.end(),needle.begin(),[](unsigned char c){return char(std::tolower(c));});
                 if(ImGui::BeginChild("items",ImVec2(0,220),ImGuiChildFlags_Borders)){
                     for(unsigned id=0;id<names.size() && id<vp2s::NativeCheats::kItems;++id){
@@ -2028,7 +2028,7 @@ int main(int argc,char **argv) {
                         if(ImGui::Selectable(label.c_str(),selected==int(id)))selected=int(id);}
                 }
                 ImGui::EndChild();
-                ImGui::SetNextItemWidth(120);ImGui::InputInt("Amount",&amount,1,10);amount=std::clamp(amount,0,99);
+                ImGui::SetNextItemWidth(ImGui::GetFontSize()*120.0f/15.0f);ImGui::InputInt("Amount",&amount,1,10);amount=std::clamp(amount,0,99);
                 ImGui::BeginDisabled(selected<0);
                 ImGui::SameLine();if(ImGui::Button("Give")){cheats.giveCount=amount;cheats.giveItem=selected;}
                 ImGui::SameLine();if(ImGui::Button("Remove")){cheats.giveCount=0;cheats.giveItem=selected;}
@@ -2043,7 +2043,7 @@ int main(int argc,char **argv) {
                 if(rows.empty()){ImGui::TextDisabled("No warps.tsv (run tools/vp2_warps.py)");}
                 else{
                     static char search[16]="";static int selectedMap=-1,selectedRow=-1;
-                    ImGui::SetNextItemWidth(120);ImGui::InputTextWithHint("##map","Map id",search,sizeof search,ImGuiInputTextFlags_CharsDecimal);
+                    ImGui::SetNextItemWidth(ImGui::GetFontSize()*120.0f/15.0f);ImGui::InputTextWithHint("##map","Map id",search,sizeof search,ImGuiInputTextFlags_CharsDecimal);
                     ImGui::SameLine();ImGui::TextDisabled("%zu entry points, ids only", rows.size());
                     if(ImGui::BeginChild("maps",ImVec2(140,260),ImGuiChildFlags_Borders)){
                         int previous=-1;
@@ -2067,8 +2067,8 @@ int main(int argc,char **argv) {
                 }
                 ImGui::Separator();
                 static char battle[16]="0x18";static int stage=0;
-                ImGui::SetNextItemWidth(100);ImGui::InputText("Battle id",battle,sizeof battle);
-                ImGui::SameLine();ImGui::SetNextItemWidth(100);ImGui::InputInt("Stage",&stage);stage=std::clamp(stage,0,0x7fff);
+                ImGui::SetNextItemWidth(ImGui::GetFontSize()*100.0f/15.0f);ImGui::InputText("Battle id",battle,sizeof battle);
+                ImGui::SameLine();ImGui::SetNextItemWidth(ImGui::GetFontSize()*100.0f/15.0f);ImGui::InputInt("Stage",&stage);stage=std::clamp(stage,0,0x7fff);
                 ImGui::SameLine();
                 if(ImGui::Button("Start battle")){
                     try{auto request=vp2s::parseBattle(std::string(battle)+","+std::to_string(stage));vp2s::armNativeBattle(request);

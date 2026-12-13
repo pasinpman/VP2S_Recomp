@@ -67,7 +67,7 @@ index 5bd9d84..8e76b09 100644
                      }
                      else
 diff --git a/runtime/app/panel.cpp b/runtime/app/panel.cpp
-index 8dbc919..397c291 100644
+index 8dbc919..15e145e 100644
 --- a/runtime/app/panel.cpp
 +++ b/runtime/app/panel.cpp
 @@ -20,7 +20,14 @@
@@ -147,7 +147,22 @@ index 8dbc919..397c291 100644
          if (const char *open = std::getenv("PS2X_SETTINGS_OPEN"); open && *open)
          {
              m.settings = true;
-@@ -204,13 +243,50 @@ namespace bozo::app
+@@ -171,7 +210,13 @@ namespace bozo::app
+             {
+                 const bool mouse = binding.source == input::Source::MouseButton || binding.source == input::Source::MouseWheel ||
+                                    binding.source == input::Source::MouseMove;
+-                if (!(mouse && ImGui::GetIO().WantCaptureMouse))
++#if defined(__ANDROID__)
++                // A handheld binds its pad only (a tap is a mouse click to SDL, a stray key event is no button of it).
++                const bool ignored = binding.source == input::Source::Key || mouse;
++#else
++                const bool ignored = mouse && ImGui::GetIO().WantCaptureMouse;
++#endif
++                if (!ignored)
+                 {
+                     // config() takes the same (non-recursive) mutex: fetched before the lock, as the other callers do.
+                     // Under the lock it threw "resource deadlock would occur" at the first input after Add.
+@@ -204,13 +249,50 @@ namespace bozo::app
          if (!m.settings)
              m.bindingAction = -1;
      }
@@ -200,7 +215,7 @@ index 8dbc919..397c291 100644
      void Panel::setCursorHidden(bool hidden)
      {
          if (!impl_->ready)
-@@ -230,8 +306,12 @@ namespace bozo::app
+@@ -230,8 +312,12 @@ namespace bozo::app
          ImGui_ImplOpenGL3_NewFrame();
          ImGui_ImplSDL3_NewFrame();
          ImGui::NewFrame();
@@ -213,7 +228,7 @@ index 8dbc919..397c291 100644
          if (m.overlay)
              m.drawOverlay();
          drawNotice();
-@@ -298,7 +378,13 @@ namespace bozo::app
+@@ -298,7 +384,13 @@ namespace bozo::app
          const auto written = std::filesystem::last_write_time(path, ec);
          if (ec)
              return "Slot " + std::to_string(slot) + ": empty";
@@ -227,7 +242,7 @@ index 8dbc919..397c291 100644
          const std::time_t t = std::chrono::system_clock::to_time_t(system);
          char when[32] = "";
          if (const std::tm *local = std::localtime(&t))
-@@ -364,8 +450,15 @@ namespace bozo::app
+@@ -364,8 +456,15 @@ namespace bozo::app
      int stateSlot() { return s_stateSlot.load(std::memory_order_relaxed); }
      void setStateSlot(int slot) { s_stateSlot.store(((slot % kStateSlots) + kStateSlots) % kStateSlots); }
  
@@ -243,7 +258,7 @@ index 8dbc919..397c291 100644
          ui::registerTab("Save states", [save, load] {
              ImGui::TextDisabled("F5 saves the selected slot, F7 loads it, F6 / Shift+F6 selects the next / previous.");
              ImGui::Separator();
-@@ -444,18 +537,338 @@ namespace bozo::app
+@@ -444,18 +543,346 @@ namespace bozo::app
          ImGui::End();
      }
  
@@ -570,7 +585,10 @@ index 8dbc919..397c291 100644
 +        ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, textPixels * 0.9f);
 +        ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, textPixels * 0.9f);
 +        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, textPixels * 0.2f);
-+        struct Restore { ~Restore() { ImGui::PopStyleVar(5); ImGui::PopFont(); } } restore;
++        ImVec4 background = base.Colors[ImGuiCol_WindowBg];
++        background.w = 1.0f; // the whole screen: the game behind it is only noise
++        ImGui::PushStyleColor(ImGuiCol_WindowBg, background);
++        struct Restore { ~Restore() { ImGui::PopStyleColor(); ImGui::PopStyleVar(5); ImGui::PopFont(); } } restore;
 +#else
          ImGui::SetNextWindowSize(ImVec2(640.0f * unit, 600.0f * unit), ImGuiCond_FirstUseEver);
 +#endif
@@ -580,10 +598,144 @@ index 8dbc919..397c291 100644
              focusSettings = false;
          }
 -        if (!ImGui::Begin("Settings (F2)", &settings))
-+        if (!ImGui::Begin("Settings (F2)", &settings, flags))
++#if defined(__ANDROID__)
++        const char *title = "Settings###Settings (F2)"; // no F2 on a handheld
++#else
++        const char *title = "Settings (F2)";
++#endif
++        if (!ImGui::Begin(title, &settings, flags))
          {
              ImGui::End();
              return;
+@@ -512,6 +939,7 @@ namespace bozo::app
+             }
+         };
+ 
++#if !defined(__ANDROID__) // a handheld's screen: always the whole of it, at its own resolution
+         ImGui::SeparatorText("Display");
+         static const char *kModes[] = {"Windowed", "Fullscreen", "Borderless window"};
+         int mode = static_cast<int>(edited.mode);
+@@ -561,6 +989,7 @@ namespace bozo::app
+             ImGui::TextDisabled("Fullscreen sets the monitor to this resolution.");
+         else
+             ImGui::TextDisabled("The window can also be resized with the mouse.");
++#endif
+ 
+         ImGui::SeparatorText("Rendering");
+         static const float kScales[] = {0.5f, 0.75f, 1.0f, 1.5f, 2.0f};
+@@ -728,6 +1157,28 @@ namespace bozo::app
+         ImGui::TextDisabled("F11 or Alt+Enter switches between the window and full screen.");
+     }
+ 
++    // A binding as a handheld's player reads it: the button printed on an Xbox-style pad (the Odin's), not the raylib
++    // name the input file keeps. Keys and the mouse (a handheld has neither) are hidden there, not removed.
++    std::string padBindingLabel(const std::string &name)
++    {
++        static const std::pair<const char *, const char *> kNames[] = {
++            {"pad:LEFT_FACE_UP", "D-pad Up"}, {"pad:LEFT_FACE_RIGHT", "D-pad Right"}, {"pad:LEFT_FACE_DOWN", "D-pad Down"},
++            {"pad:LEFT_FACE_LEFT", "D-pad Left"}, {"pad:RIGHT_FACE_DOWN", "A"}, {"pad:RIGHT_FACE_RIGHT", "B"},
++            {"pad:RIGHT_FACE_LEFT", "X"}, {"pad:RIGHT_FACE_UP", "Y"}, {"pad:LEFT_TRIGGER_1", "LB"}, {"pad:RIGHT_TRIGGER_1", "RB"},
++            {"pad:LEFT_TRIGGER_2", "LT"}, {"pad:RIGHT_TRIGGER_2", "RT"}, {"pad:MIDDLE_LEFT", "Select"}, {"pad:MIDDLE", "Home"},
++            {"pad:MIDDLE_RIGHT", "Start"}, {"pad:LEFT_THUMB", "L3"}, {"pad:RIGHT_THUMB", "R3"},
++            {"pad:LEFT_PADDLE1", "Left rear button"}, {"pad:RIGHT_PADDLE1", "Right rear button"},
++            {"pad:LEFT_PADDLE2", "Left rear button 2"}, {"pad:RIGHT_PADDLE2", "Right rear button 2"},
++            {"axis:LEFT_X-", "Left stick left"}, {"axis:LEFT_X+", "Left stick right"}, {"axis:LEFT_Y-", "Left stick up"},
++            {"axis:LEFT_Y+", "Left stick down"}, {"axis:RIGHT_X-", "Right stick left"}, {"axis:RIGHT_X+", "Right stick right"},
++            {"axis:RIGHT_Y-", "Right stick up"}, {"axis:RIGHT_Y+", "Right stick down"}, {"axis:LEFT_TRIGGER+", "LT"},
++            {"axis:RIGHT_TRIGGER+", "RT"}};
++        for (const auto &[from, to] : kNames)
++            if (name == from)
++                return to;
++        return name;
++    }
++
+     void Panel::Impl::drawControlsTab()
+     {
+         input::Config &config = input::config();
+@@ -757,31 +1208,52 @@ namespace bozo::app
+         ImGui::SameLine();
+         if (ImGui::SmallButton("Test"))
+             input::testRumble(controlsPlayer);
+-        ImGui::TextWrapped("Add: then press a key or a gamepad button, push a stick or trigger, or click, roll the wheel or "
+-                           "move the mouse over the game picture. Click a binding to remove it.");
++#if defined(__ANDROID__)
++        constexpr bool handheld = true;
++#else
++        constexpr bool handheld = false;
++#endif
++        // A handheld: buttons a finger's size (the PC's small ones are a third of it), the pad's own names.
++        const auto chip = [](const char *label) { return handheld ? ImGui::Button(label) : ImGui::SmallButton(label); };
++        if (handheld)
++            ImGui::TextWrapped("Tap Add, then press a button or push a stick. Tap a button to remove it.");
++        else
++            ImGui::TextWrapped("Add: then press a key or a gamepad button, push a stick or trigger, or click, roll the wheel or "
++                               "move the mouse over the game picture. Click a binding to remove it.");
+ 
++        const float below = handheld ? ImGui::GetFrameHeightWithSpacing() * 1.5f : 120.0f * unit;
+         if (ImGui::BeginTable("bindings", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY,
+-                              ImVec2(0.0f, ImGui::GetContentRegionAvail().y - 120.0f * unit)))
++                              ImVec2(0.0f, ImGui::GetContentRegionAvail().y - below)))
+         {
+-            ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed, 150.0f * unit);
++            const float font = ImGui::GetFontSize();
++            ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed, handheld ? font * 9.0f : 150.0f * unit);
+             ImGui::TableSetupColumn("Bindings", ImGuiTableColumnFlags_WidthStretch);
+-            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 70.0f * unit);
++            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, handheld ? font * 5.0f : 70.0f * unit);
+             for (int action = 0; action < input::ActionCount; ++action)
+             {
+                 ImGui::PushID(action);
+-                ImGui::TableNextRow();
++                ImGui::TableNextRow(ImGuiTableRowFlags_None, handheld ? ImGui::GetFrameHeight() + ImGui::GetStyle().CellPadding.y * 2.0f : 0.0f);
+                 ImGui::TableNextColumn();
++                if (handheld)
++                    ImGui::AlignTextToFramePadding();
+                 ImGui::TextUnformatted(input::actionLabel(action));
+                 ImGui::TableNextColumn();
+                 {
+                     std::lock_guard<std::mutex> lock(mutex);
+                     std::vector<input::Binding> &list = profile.actions[action];
++                    bool first = true;
+                     for (size_t i = 0; i < list.size(); ++i)
+                     {
++                        const input::Source source = list[i].source;
++                        if (handheld && source != input::Source::GamepadButton && source != input::Source::GamepadAxis)
++                            continue;
+                         ImGui::PushID(static_cast<int>(i));
+-                        if (i)
++                        if (!first)
+                             ImGui::SameLine();
+-                        if (ImGui::SmallButton(input::bindingName(list[i]).c_str()))
++                        first = false;
++                        const std::string name = input::bindingName(list[i]);
++                        const std::string label = handheld ? padBindingLabel(name) + "  \u00d7" : name;
++                        if (chip(label.c_str()))
+                         {
+                             list.erase(list.begin() + static_cast<long>(i));
+                             ImGui::PopID();
+@@ -793,18 +1265,19 @@ namespace bozo::app
+                 ImGui::TableNextColumn();
+                 if (bindingAction == action)
+                 {
+-                    if (ImGui::SmallButton("Cancel"))
++                    if (chip("Cancel"))
+                         bindingAction = -1;
+                 }
+-                else if (ImGui::SmallButton("Add"))
++                else if (chip("Add"))
+                     bindingAction = action; // the next input event (Panel::handleEvent)
+                 ImGui::PopID();
+             }
+             ImGui::EndTable();
+         }
+ 
+-        ImGui::SeparatorText("Mouse");
++        if (!handheld)
+         {
++            ImGui::SeparatorText("Mouse");
+             std::lock_guard<std::mutex> lock(mutex);
+             ImGui::SetNextItemWidth(200.0f * unit);
+             ImGui::SliderFloat("Sensitivity", &config.mouse.sensitivity, 0.1f, 5.0f, "%.2f");
 diff --git a/runtime/app/settings_tabs.cpp b/runtime/app/settings_tabs.cpp
 index f7317e4..64be6f4 100644
 --- a/runtime/app/settings_tabs.cpp
