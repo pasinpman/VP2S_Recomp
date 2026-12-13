@@ -717,11 +717,24 @@ NativeModelSubmission NativeModels::capture(Runtime *rt,NativeAssets &assets,Nat
                 const auto size=uint32_t(value<int16_t>(rt,lookup+4));std::vector<bool> moving(size/4+1,false);
                 for(const auto &s:held->sources)for(auto at:{s.normal,s.position})if(at!=UINT32_MAX)for(unsigned c=0;c<3;++c)if(at/4+c<moving.size())moving[at/4+c]=true;
                 const auto *disc=rt->memory.hostPointer(lookup,size);if(!disc)throw std::runtime_error("native working-copy disc mesh unmapped");
-                const auto uvs=nativeMeshUvSources(disc,size,held->vertices.size());liveUv.resize(uvs.size());
+                std::vector<NativeMeshUv> uvs;
+                try{uvs=nativeMeshUvSources(disc,size,held->vertices.size());}
+                catch(const std::exception &e){
+                    // A working copy whose UVs this reader cannot place (Patrick's Odin, a cutscene: "vertex 0 UV not from
+                    // one V2-16 unpack"): draw it as its disc mesh (its UVs still, for now) rather than stop the game, and
+                    // log the packet once so the reader can learn it.
+                    static std::mutex toldMutex;static std::set<uint32_t> told;
+                    std::lock_guard<std::mutex> toldLock(toldMutex);
+                    if(told.insert(lookup).second && told.size()<=8){
+                        std::string hex;for(uint32_t at=0;at<size && at<0x600;at+=4){uint32_t w;std::memcpy(&w,disc+at,4);hex+=std::format("{}{:08x}",at%32?" ":"\n  ",w);}
+                        std::fprintf(stderr,"[vp2s:models] working copy %x of mesh %x (model %x, object %x, %u vertices): %s; drawn as its disc mesh. Packet (%u bytes):%s\n",
+                            live,lookup,model,object,unsigned(held->vertices.size()),e.what(),size,hex.c_str());}
+                    live=0;}
+                if(live){liveUv.resize(uvs.size());
                 for(size_t k=0;k<uvs.size();++k){for(uint32_t b:{uvs[k].offset,uvs[k].offset+3})if(b/4<moving.size())moving[b/4]=true;
                     for(unsigned c=0;c<2;++c){const auto raw=value<uint16_t>(rt,live+uvs[k].offset+2*c);liveUv[k][c]=float(uvs[k].unsignedLane?int32_t(raw):int32_t(int16_t(raw)))/4096.f;}}
                 for(uint32_t at=0;at+4<=size;at+=4)if(!moving[at/4] && word(live+at)!=word(lookup+at))
-                    throw std::runtime_error(std::format("native working-copy mesh {:x} differs from its disc mesh {:x} outside its vertices (+{:x}: {:08x} / {:08x})",live,lookup,at,word(live+at),word(lookup+at)));}}
+                    throw std::runtime_error(std::format("native working-copy mesh {:x} differs from its disc mesh {:x} outside its vertices (+{:x}: {:08x} / {:08x})",live,lookup,at,word(live+at),word(lookup+at)));}}}
         else{
             // A run-time mesh: only one the sprite batcher published, with every
             // byte as it was published.
