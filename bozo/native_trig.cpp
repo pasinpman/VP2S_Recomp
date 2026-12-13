@@ -218,7 +218,27 @@ NativeCosine fullCosine(float angle,const TrigCoefficients &c){
     qualified(angle);qualified(c.halfPi);qualified(c.pi);qualified(c.inversePi);for(float v:c.sine)qualified(v);
     return fullSine(difference(c.halfPi,angle),c);
 }
+static bool mainLeaf(R5900Context *c,Runtime *rt,uint32_t pc){
+    if(!std::binary_search(sites.begin(),sites.end(),pc))return false;
+    // This complete leaf has no calls/checkpoints. Interior carved entries
+    // cannot supply an inherited vector calculation as a native invocation.
+    if(!c || c->pc!=0x213fd0)throw std::runtime_error("unported interior trigonometric invocation");
+    if(pc==0x214014){
+        const auto reduced=reduceSineCosine(c->f[12],coefficients(rt));
+        auto *indices=record(rt,0x35db00,16);
+        // Only Z/W are CPU quadrant results. The original full vector store's
+        // inherited X/Y scratch payload has no producer/consumer in this leaf;
+        // retain the EE bytes rather than invent or shadow vector state.
+        std::memcpy(indices+8,reduced.quadrants.data(),8);
+    }else if(pc==0x2140f0){
+        const auto result=sineCosine(c->f[12],coefficients(rt));
+        std::memcpy(record(rt,c->r[4].uw[0],16),result.data(),16);
+    }return true;
+}
 bool nativeTrigInstruction(uint8_t *,R5900Context *c,Runtime *rt,uint32_t pc){
+    // 213fd0's leaf, the one a busy battle runs most (VU0 sincos per object): its sites lie apart from every other
+    // table's (213fe0..2140f0), so it skips the eight searches below (11% of the Odin's game thread in slot 8).
+    if(pc>=sites.front() && pc<=sites.back())return mainLeaf(c,rt,pc);
     if(std::binary_search(fullCosineSites.begin(),fullCosineSites.end(),pc)){
         if(!c || c->pc!=0x214210)throw std::runtime_error("unported interior full cosine invocation");
         if(pc==0x21424c || pc==0x2142e4){auto table=coefficients(rt);std::memcpy(&table.halfPi,record(rt,0x35da90,16)+12,4);
@@ -320,20 +340,6 @@ bool nativeTrigInstruction(uint8_t *,R5900Context *c,Runtime *rt,uint32_t pc){
         // native math computes the sign directly from the quadrant instead.
         return true;
     }
-    if(!std::binary_search(sites.begin(),sites.end(),pc))return false;
-    // This complete leaf has no calls/checkpoints. Interior carved entries
-    // cannot supply an inherited vector calculation as a native invocation.
-    if(!c || c->pc!=0x213fd0)throw std::runtime_error("unported interior trigonometric invocation");
-    if(pc==0x214014){
-        const auto reduced=reduceSineCosine(c->f[12],coefficients(rt));
-        auto *indices=record(rt,0x35db00,16);
-        // Only Z/W are CPU quadrant results. The original full vector store's
-        // inherited X/Y scratch payload has no producer/consumer in this leaf;
-        // retain the EE bytes rather than invent or shadow vector state.
-        std::memcpy(indices+8,reduced.quadrants.data(),8);
-    }else if(pc==0x2140f0){
-        const auto result=sineCosine(c->f[12],coefficients(rt));
-        std::memcpy(record(rt,c->r[4].uw[0],16),result.data(),16);
-    }return true;
+    return mainLeaf(c,rt,pc);
 }
 }
