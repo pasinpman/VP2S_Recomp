@@ -1155,7 +1155,13 @@ NativeModelSubmission NativeModels::capture(Runtime *rt,NativeAssets &assets,Nat
             return factor;};
         for(size_t k=0;k<m.vertices.size();++k){const auto &v=m.vertices[k];std::array<float,3> p{v.p[0],v.p[1],v.p[2]},n{v.n[0],v.n[1],v.n[2]};
             if(editable){const auto fixed=[&](uint32_t at,float scale){return float(int32_t(word(at)))/scale;};
-                if(m.sources[k].position!=UINT32_MAX)for(unsigned c=0;c<3;++c){const auto at=source+m.sources[k].position+4*c;p[c]=fixedPosition?fixed(at,16.f):real(at);}
+                // A position word with exponent 255 is no NaN or infinity on the PS2's VU but its largest numbers: the
+                // game parks vertices there to hide them (the monster of Patrick's cutscene, ffa7fed6). Read as the
+                // largest float of that sign, they project outside every guard plane and draw nothing, as on the PS2.
+                const auto ps2Real=[&](uint32_t at){const uint32_t w=word(at);
+                    if((w&0x7f800000u)==0x7f800000u)return (w>>31)?-std::numeric_limits<float>::max():std::numeric_limits<float>::max();
+                    return real(at);};
+                if(m.sources[k].position!=UINT32_MAX)for(unsigned c=0;c<3;++c){const auto at=source+m.sources[k].position+4*c;p[c]=fixedPosition?fixed(at,16.f):ps2Real(at);}
                 if(m.sources[k].normal!=UINT32_MAX)for(unsigned c=0;c<3;++c){const auto at=source+m.sources[k].normal+4*c;n[c]=fixedNormal?fixed(at,4096.f):real(at);}}
             const auto &uvk=liveUv.empty()?std::array<float,2>{v.uv[0],v.uv[1]}:liveUv[k];
             if(skin2 || skin4)skinned(k,p,n);auto &vout=vertices[k];vout.x=p[0];vout.y=p[1];vout.z=p[2];vout.u=uvk[0]+scroll[0];vout.v=uvk[1]+scroll[1];
