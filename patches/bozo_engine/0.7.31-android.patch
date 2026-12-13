@@ -24,6 +24,19 @@ BozoEngine 0.7.31: Android (OpenGL ES 3.0, arm64) support for the VP2S Android p
 Apply after the display-pacing patch, on a fresh fetch:
   git apply -p1 --directory=external/BozoEngine patches/bozo_engine/0.7.31-android.patch
 
+diff --git a/runtime/app/app.cpp b/runtime/app/app.cpp
+index dc03c9e..a042dd6 100644
+--- a/runtime/app/app.cpp
++++ b/runtime/app/app.cpp
+@@ -45,7 +45,7 @@ namespace bozo::app
+     namespace
+     {
+         constexpr size_t kTailLines = 200;
+-        constexpr int kLogsKept = 3;
++        constexpr int kLogsKept = 12; // an occasional failure on a handheld is found among a day's sessions
+ 
+         Identity g_identity;
+ 
 diff --git a/runtime/app/device_pad.cpp b/runtime/app/device_pad.cpp
 index 5bd9d84..8e76b09 100644
 --- a/runtime/app/device_pad.cpp
