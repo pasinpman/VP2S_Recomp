@@ -1,3 +1,5 @@
+#include <atomic>
+#include <limits>
 #include "native_cast.h"
 #include "native_simd.h"
 #include "native_env.h"
@@ -1986,6 +1988,19 @@ constexpr LengthSite lengthSites[]={
     {0x439bd8,3,false,0x230,2,0x60,0},
     {0x3cdc84,19,false,~0u,2,0xa0,0},          // mod003 3cdb60: argument record (s3)
     {0x42c6c8,5,true,0x60,4,0x30,0}};          // mod003 42c600 distance (SP+60 less s0)
+// A vector length whose input left the VU's range (a battle body whose state blew up, from a non-finite or huge
+// position): the VU has no infinity or NaN, its floats saturate at the largest value, so each component is taken at
+// that bound and the length saturates too. The game then sees a far-away point instead of stopping (Patrick's Odin, a
+// slot 7 battle: mod003 41b6a4).
+static void saturatedLength(const float in[4],float out[4],uint32_t site){
+    static std::atomic<unsigned> told{0};
+    if(told.fetch_add(1)<4)std::fprintf(stderr,"[vp2s:math] vector length at %x out of range (%g %g %g): saturated\n",site,in[0],in[1],in[2]);
+    double sum=0;
+    for(unsigned i=0;i<3;++i){const uint32_t bits=std::bit_cast<uint32_t>(in[i]);
+        const double v=(bits&0x7f800000)==0x7f800000?std::numeric_limits<float>::max():std::min<double>(std::fabs(double(in[i])),std::numeric_limits<float>::max());
+        sum+=v*v;if(i)out[i]=float(std::min<double>(v*v,std::numeric_limits<float>::max()));}
+    out[0]=float(std::min<double>(std::sqrt(sum),std::numeric_limits<float>::max()));
+}
 bool nativeLengthSite(R5900Context *c,Runtime *rt,uint32_t pc){
     const LengthSite *site=nullptr;
     for(const auto &s:lengthSites)if(pc>=s.first && pc<=s.first+0x20 && !(pc&3)){site=&s;break;}
@@ -1999,8 +2014,9 @@ bool nativeLengthSite(R5900Context *c,Runtime *rt,uint32_t pc){
         throw std::runtime_error("native vector length escaped its scalar records");
     if(pc!=site->first+0x20)return true;
     float value[4],result[4];std::memcpy(value,record(rt,sourceAt,16),16);std::memcpy(result,value,16);
-    for(unsigned i=0;i<3;++i){if((std::bit_cast<uint32_t>(value[i])&0x7f800000)==0x7f800000 || beyondRange(value[i]))
-        throw std::runtime_error("unqualified native vector length");value[i]=pairNormal(value[i]);}
+    for(unsigned i=0;i<3;++i)if((std::bit_cast<uint32_t>(value[i])&0x7f800000)==0x7f800000 || beyondRange(value[i])){
+        saturatedLength(value,result,site->first);std::memcpy(record(rt,stack+site->destinationOffset,16),result,16);return true;}
+    for(unsigned i=0;i<3;++i)value[i]=pairNormal(value[i]);
     {music::NearestRounding rounding;
         for(unsigned i=0;i<3;++i){volatile float square=value[i]*value[i];result[i]=pairNormal(square);}
         volatile float partial=result[0]+result[1];volatile float squared=pairNormal(partial)+result[2];
@@ -2026,8 +2042,9 @@ bool nativeLengthIdiom(R5900Context *c,Runtime *rt,uint32_t pc){
     const auto address=[&](uint32_t w){return c->r[(w>>21)&31].uw[0]+uint32_t(int32_t(int16_t(w&0xffff)));};
     const auto sourceAt=address(words[0]),destinationAt=address(words[8]);
     float value[4],result[4];std::memcpy(value,record(rt,sourceAt,16),16);std::memcpy(result,value,16);
-    for(unsigned i=0;i<3;++i){if((std::bit_cast<uint32_t>(value[i])&0x7f800000)==0x7f800000 || beyondRange(value[i]))
-        throw std::runtime_error(std::format("unqualified native vector length at {:x}",start));value[i]=pairNormal(value[i]);}
+    for(unsigned i=0;i<3;++i)if((std::bit_cast<uint32_t>(value[i])&0x7f800000)==0x7f800000 || beyondRange(value[i])){
+        saturatedLength(value,result,start);std::memcpy(record(rt,destinationAt,16),result,16);return true;}
+    for(unsigned i=0;i<3;++i)value[i]=pairNormal(value[i]);
     {music::NearestRounding rounding;
         for(unsigned i=0;i<3;++i){volatile float square=value[i]*value[i];result[i]=pairNormal(square);}
         volatile float partial=result[0]+result[1];volatile float squared=pairNormal(partial)+result[2];

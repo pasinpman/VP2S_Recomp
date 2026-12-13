@@ -1,6 +1,7 @@
 // BozoEngine 36991be: ps2f / VU0 ops use the host's SSE where it gives the same bits, which assumes the default
 // round-to-nearest MXCSR (as the game runs) and raises the host's sticky exception flags. The original code runs
 // at round-to-nearest here, and MXCSR is compared without those flags (rounding, FTZ and DAZ still must match).
+#include <limits>
 #include "native_math.h"
 #include "../port/vp2s_math.h"
 #include "bozo/ee/dispatcher.h"
@@ -816,9 +817,17 @@ int main(){try{
         if(which==0)c.r[31].uw[0]=0x380118;else if(which==1)c.r[4].uw[0]+=16;else if(which==2)c.r[3].uw[0]=stack+0xb0;else if(which==3){pc=0x380664;c.r[4].uw[0]=0;}
         else {const uint32_t bad=which==4?0x7f800000:0x7fa01234;std::memcpy(rt.memory.hostPointer(stack+0x274,4),&bad,4);}
         const auto before=c;const auto fp=_mm_getcsr();const auto ram=std::vector<uint8_t>(rt.memory.flat(),rt.memory.flat()+bozo::kFlatBytes);bool rejected=false;
-        try{vp2s::nativeMathInstruction(rt.memory.flat(),&c,&rt,pc);}catch(const std::runtime_error &){rejected=true;}check(rejected && (_mm_getcsr()|0x3f)==(fp|0x3f) && !std::memcmp(&before,&c,sizeof(c)) && !std::memcmp(ram.data(),rt.memory.flat(),ram.size()));
+        try{vp2s::nativeMathInstruction(rt.memory.flat(),&c,&rt,pc);}catch(const std::runtime_error &){rejected=true;}
+        if(which<4){check(rejected && (_mm_getcsr()|0x3f)==(fp|0x3f) && !std::memcmp(&before,&c,sizeof(c)) && !std::memcmp(ram.data(),rt.memory.flat(),ram.size()));continue;}
+        // An infinite or NaN component (a body whose state blew up) saturates like the VU's floats: the length is the
+        // largest float, only the 16-byte result is written, and the game carries on.
+        float out[4];std::memcpy(out,rt.memory.hostPointer(stack+0xa0,16),16);
+        check(!rejected && out[0]==std::numeric_limits<float>::max() && out[1]==std::numeric_limits<float>::max() && out[2]==9.f &&
+              (_mm_getcsr()|0x3f)==(fp|0x3f) && !std::memcmp(&before,&c,sizeof(c)) &&
+              !std::memcmp(ram.data(),rt.memory.flat(),stack+0xa0) && !std::memcmp(ram.data()+stack+0xb0,rt.memory.flat()+stack+0xb0,ram.size()-stack-0xb0));
+        std::memcpy(rt.memory.hostPointer(stack+0xa0,16),ram.data()+stack+0xa0,16);
     }}
-    std::printf("%u movement step lengths (%u threshold skips), engine VU0 oracle and6 readonly rejections passed\n",steps,skippedSteps);
+    std::printf("%u movement step lengths (%u threshold skips), engine VU0 oracle, 4 readonly rejections and 2 saturated lengths passed\n",steps,skippedSteps);
     unsigned dots=0;uint32_t random=71;
     for(unsigned mode:{_MM_ROUND_NEAREST})for(unsigned seed=0;seed<128;++seed){
         auto &a=original.runtime();auto &b=adapted.runtime();std::memset(a.memory.flat(),seed+1,bozo::kFlatBytes);
