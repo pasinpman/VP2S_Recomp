@@ -1162,7 +1162,10 @@ NativeModelSubmission NativeModels::capture(Runtime *rt,NativeAssets &assets,Nat
                     if((w&0x7f800000u)==0x7f800000u)return (w>>31)?-std::numeric_limits<float>::max():std::numeric_limits<float>::max();
                     return real(at);};
                 if(m.sources[k].position!=UINT32_MAX)for(unsigned c=0;c<3;++c){const auto at=source+m.sources[k].position+4*c;p[c]=fixedPosition?fixed(at,16.f):ps2Real(at);}
-                if(m.sources[k].normal!=UINT32_MAX)for(unsigned c=0;c<3;++c){const auto at=source+m.sources[k].normal+4*c;n[c]=fixedNormal?fixed(at,4096.f):real(at);}}
+                // The same parked vertices carry such words as normals too (f4cb10 again): their lighting is never seen, so
+                // a zero lane keeps it finite.
+                const auto hiddenNormal=[&](uint32_t at){return (word(at)&0x7f800000u)==0x7f800000u?0.0f:real(at);};
+                if(m.sources[k].normal!=UINT32_MAX)for(unsigned c=0;c<3;++c){const auto at=source+m.sources[k].normal+4*c;n[c]=fixedNormal?fixed(at,4096.f):hiddenNormal(at);}}
             const auto &uvk=liveUv.empty()?std::array<float,2>{v.uv[0],v.uv[1]}:liveUv[k];
             if(skin2 || skin4)skinned(k,p,n);auto &vout=vertices[k];vout.x=p[0];vout.y=p[1];vout.z=p[2];vout.u=uvk[0]+scroll[0];vout.v=uvk[1]+scroll[1];
             const auto clip=apply(screenColumns,{p[0],p[1],p[2],1}),g=apply(guardColumns,{p[0],p[1],p[2],1});projected.push_back(clip);
