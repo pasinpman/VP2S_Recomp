@@ -23,7 +23,6 @@ BozoEngine 0.7.31: Android (OpenGL ES 3.0, arm64) support for the VP2S Android p
 
 Apply after the display-pacing patch, on a fresh fetch:
   git apply -p1 --directory=external/BozoEngine patches/bozo_engine/0.7.31-android.patch
-
 diff --git a/runtime/app/app.cpp b/runtime/app/app.cpp
 index dc03c9e..a042dd6 100644
 --- a/runtime/app/app.cpp
@@ -68,10 +67,10 @@ index 5bd9d84..8e76b09 100644
                      }
                      else
 diff --git a/runtime/app/panel.cpp b/runtime/app/panel.cpp
-index 8dbc919..eb66ee6 100644
+index 8dbc919..397c291 100644
 --- a/runtime/app/panel.cpp
 +++ b/runtime/app/panel.cpp
-@@ -20,6 +20,12 @@
+@@ -20,7 +20,14 @@
  
  #include <SDL3/SDL.h>
  
@@ -82,9 +81,11 @@ index 8dbc919..eb66ee6 100644
 +#endif
 +
  #include "imgui.h"
++#include "imgui_internal.h" // ImGui::ClearActiveID: a drag that scrolls the menu presses no row
  #include "imgui_impl_opengl3.h"
  #include "imgui_impl_sdl3.h"
-@@ -77,6 +83,11 @@ namespace bozo::app
+ 
+@@ -77,6 +84,13 @@ namespace bozo::app
          bool settings = false; // F2
          bool focusSettings = false; // just opened: the settings window takes the focus (gamepad navigation)
          bool overlay = false;  // F3
@@ -93,19 +94,25 @@ index 8dbc919..eb66ee6 100644
 +        bool menuPaused = false;  // the menu paused the game (resumed when it closes)
 +        int menuQuitArmed = 0;    // Quit pressed once: the presents left to press it again
 +        int menuPage = -1;        // a port's page open (bozo::app::menu::pages), or -1 the main page
++        bool menuTouch = false;   // the last input in the menu was a tap or a drag (its hints say so), not a pad or keys
++        bool menuPressOutside = false; // a press began on the dimmed game around the menu (its release goes back)
          std::string openTab;   // PS2X_SETTINGS_OPEN's tab, selected once
          std::string iniPath;   // imgui.ini (ImGui keeps the pointer)
          int controlsPlayer = 0;
-@@ -84,6 +95,8 @@ namespace bozo::app
+@@ -84,6 +98,12 @@ namespace bozo::app
          double gameFps = 0.0, presentFps = 0.0, frameMs = 0.0;
  
          void drawSettings();
 +        void drawMenu();
++        void menuBack();
++        void menuOutside();
++        bool scrolling = false; // a finger's drag is scrolling a window (touchScroll)
++        void touchScroll();
 +        void closeMenu();
          void drawVideoTab();
          void drawControlsTab();
          void drawOverlay();
-@@ -112,7 +125,16 @@ namespace bozo::app
+@@ -112,7 +132,16 @@ namespace bozo::app
          ImGuiStyle &style = ImGui::GetStyle();
          style.ScaleAllSizes(scale);
          style.FontScaleDpi = scale;
@@ -123,7 +130,24 @@ index 8dbc919..eb66ee6 100644
          {
              std::fprintf(stderr, "[panel] ImGui's SDL3 / OpenGL 3 backends could not start: no settings window\n");
              ImGui::DestroyContext();
-@@ -204,13 +226,50 @@ namespace bozo::app
+@@ -124,6 +153,16 @@ namespace bozo::app
+         m.ready = true;
+         if (const char *show = std::getenv("PS2X_SHOW_FPS"); show && *show == '1')
+             m.overlay = true;
++        // The pause menu open from the start (its look checked without a pad), on a page by name or its main page ("1").
++        if (const char *open = std::getenv("PS2X_MENU_OPEN"); open && *open)
++        {
++            m.menu = true;
++            m.focusMenu = 3;
++            const std::vector<menu::Page> pages = menu::pages();
++            for (size_t i = 0; i < pages.size(); ++i)
++                if (pages[i].name == open)
++                    m.menuPage = static_cast<int>(i);
++        }
+         if (const char *open = std::getenv("PS2X_SETTINGS_OPEN"); open && *open)
+         {
+             m.settings = true;
+@@ -204,13 +243,50 @@ namespace bozo::app
          if (!m.settings)
              m.bindingAction = -1;
      }
@@ -176,7 +200,7 @@ index 8dbc919..eb66ee6 100644
      void Panel::setCursorHidden(bool hidden)
      {
          if (!impl_->ready)
-@@ -230,6 +289,8 @@ namespace bozo::app
+@@ -230,8 +306,12 @@ namespace bozo::app
          ImGui_ImplOpenGL3_NewFrame();
          ImGui_ImplSDL3_NewFrame();
          ImGui::NewFrame();
@@ -184,8 +208,12 @@ index 8dbc919..eb66ee6 100644
 +            m.drawMenu();
          if (m.settings)
              m.drawSettings();
++        if (m.menu || m.settings)
++            m.touchScroll();
          if (m.overlay)
-@@ -298,7 +359,13 @@ namespace bozo::app
+             m.drawOverlay();
+         drawNotice();
+@@ -298,7 +378,13 @@ namespace bozo::app
          const auto written = std::filesystem::last_write_time(path, ec);
          if (ec)
              return "Slot " + std::to_string(slot) + ": empty";
@@ -199,7 +227,7 @@ index 8dbc919..eb66ee6 100644
          const std::time_t t = std::chrono::system_clock::to_time_t(system);
          char when[32] = "";
          if (const std::tm *local = std::localtime(&t))
-@@ -364,8 +431,15 @@ namespace bozo::app
+@@ -364,8 +450,15 @@ namespace bozo::app
      int stateSlot() { return s_stateSlot.load(std::memory_order_relaxed); }
      void setStateSlot(int slot) { s_stateSlot.store(((slot % kStateSlots) + kStateSlots) % kStateSlots); }
  
@@ -215,7 +243,7 @@ index 8dbc919..eb66ee6 100644
          ui::registerTab("Save states", [save, load] {
              ImGui::TextDisabled("F5 saves the selected slot, F7 loads it, F6 / Shift+F6 selects the next / previous.");
              ImGui::Separator();
-@@ -444,6 +518,224 @@ namespace bozo::app
+@@ -444,18 +537,338 @@ namespace bozo::app
          ImGui::End();
      }
  
@@ -257,14 +285,36 @@ index 8dbc919..eb66ee6 100644
 +            // B (or Escape): a page goes back to the main page, the main page closes the menu.
 +            if (focusMenu == 0 && ImGui::IsWindowFocused() &&
 +                (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
++                menuBack();
++            // Which hints to show: the last input's (a tap or a drag, else a pad or keys).
++            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
++                menuTouch = true;
++            for (ImGuiKey key = ImGuiKey_GamepadStart; key <= ImGuiKey_GamepadRStickDown; key = static_cast<ImGuiKey>(key + 1))
++                if (ImGui::IsKeyPressed(key, false))
++                    menuTouch = false;
++            // The header: a button that goes back (or resumes), the page's name, and how to steer.
 +            {
-+                if (menuPage >= 0)
-+                    menuPage = -1, focusMenu = 3;
-+                else
-+                    closeMenu();
++                const float h = textPixels * 2.0f;
++                const char *backLabel = menuPage >= 0 ? "<  Back" : "Resume";
++                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, h * 0.25f);
++                ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
++                if (ImGui::Button(backLabel, ImVec2(ImGui::CalcTextSize(backLabel).x + textPixels * 1.6f, h)))
++                    menuBack();
++                ImGui::PopItemFlag();
++                ImGui::PopStyleVar();
++                ImGui::SameLine();
++                const char *title = menuPage >= 0 ? pages[menuPage].name.c_str() : "Paused";
++                const ImVec2 t = ImGui::CalcTextSize(title);
++                ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), (ImGui::GetWindowWidth() - t.x) * 0.5f));
++                ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (h - t.y) * 0.5f);
++                ImGui::TextUnformatted(title);
++                const char *hint = menuTouch ? "Tap to choose,  < >  to change,  drag to scroll"
++                                   : menuPage >= 0 ? "D-pad: choose / change    LB/RB: by 10    A: select    B: back"
++                                                   : "D-pad: choose / change    A: select    B: resume";
++                ImGui::PushFont(nullptr, textPixels * 0.6f / std::max(0.1f, style.FontScaleMain * style.FontScaleDpi));
++                ImGui::TextDisabled("%s", hint);
++                ImGui::PopFont();
 +            }
-+            ImGui::TextDisabled(menuPage >= 0 ? "D-pad: choose / change   LB/RB: by 10   A: select   B: back"
-+                                              : "Paused   -   D-pad: choose / change   A: select   B: back");
 +            ImGui::Separator();
 +            if (focusMenu > 0)
 +            {
@@ -284,6 +334,7 @@ index 8dbc919..eb66ee6 100644
 +                    closeMenu();
 +                ImGui::End();
 +                ImGui::PopFont();
++                menuOutside();
 +                return;
 +            }
 +            if (menuRow("Resume", nullptr))
@@ -408,8 +459,14 @@ index 8dbc919..eb66ee6 100644
 +            {
 +                ImGui::SeparatorText("More");
 +                for (size_t i = 0; i < pages.size(); ++i)
-+                    if (menuRow(pages[i].name.c_str(), ">"))
++                {
++                    if (menuRow(pages[i].name.c_str(), nullptr))
 +                        menuPage = static_cast<int>(i), focusMenu = 3;
++                    // A chevron: the row opens a page.
++                    const ImVec2 max = ImGui::GetItemRectMax(), min = ImGui::GetItemRectMin(), g = ImGui::CalcTextSize(">");
++                    ImGui::GetWindowDrawList()->AddText(ImVec2(max.x - style.FramePadding.x * 2.0f - g.x, min.y + (max.y - min.y - g.y) * 0.5f),
++                                                        ImGui::GetColorU32(ImGuiCol_Text), ">");
++                }
 +            }
 +
 +            ImGui::Separator();
@@ -435,13 +492,100 @@ index 8dbc919..eb66ee6 100644
 +        }
 +        ImGui::End();
 +        ImGui::PopFont();
++        menuOutside();
++    }
++
++    // A drag that is mostly up or down, on the menu or the settings window, scrolls the window under it (the innermost
++    // one that scrolls), as on a phone: ImGui alone scrolls only with a wheel or the scrollbar. The row or button it
++    // began on is let go, so a scroll presses nothing; a sideways drag (a slider) is left alone.
++    void Panel::Impl::touchScroll()
++    {
++        ImGuiContext &g = *GImGui;
++        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
++        {
++            scrolling = false;
++            return;
++        }
++        const ImVec2 drag = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 0.0f);
++        if (!scrolling)
++        {
++            const float threshold = ImGui::GetFontSize() * 0.5f;
++            if (std::fabs(drag.y) < threshold || std::fabs(drag.y) < std::fabs(drag.x) * 1.5f)
++                return;
++            scrolling = true;
++        }
++        ImGuiWindow *window = g.HoveredWindow;
++        while (window && window->ScrollMax.y <= 0.0f && (window->Flags & ImGuiWindowFlags_ChildWindow))
++            window = window->ParentWindow;
++        if (!window || window->ScrollMax.y <= 0.0f)
++            return;
++        ImGui::SetScrollY(window, std::clamp(window->Scroll.y - g.IO.MouseDelta.y, 0.0f, window->ScrollMax.y));
++        if (g.ActiveId != 0)
++            ImGui::ClearActiveID();
++    }
++
++    // A tap on the dimmed game around the menu: back (a page) or resume (the main page).
++    void Panel::Impl::menuOutside()
++    {
++        if (!menu)
++            return;
++        const bool outside = !ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
++        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
++            menuPressOutside = outside;
++        if (ImGui::IsMouseReleased(ImGuiMouseButton_Left))
++        {
++            if (menuPressOutside && outside && !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left))
++                menuBack();
++            menuPressOutside = false;
++        }
++    }
++
++    void Panel::Impl::menuBack()
++    {
++        if (menuPage >= 0)
++            menuPage = -1, focusMenu = 3;
++        else
++            closeMenu();
 +    }
 +
      // ---- F2: the settings window ----
  
      void Panel::Impl::drawSettings()
+     {
+-        const float unit = ImGui::GetStyle().FontScaleDpi;
++        [[maybe_unused]] const float unit = ImGui::GetStyle().FontScaleDpi;
++        ImGuiWindowFlags flags = ImGuiWindowFlags_None;
++#if defined(__ANDROID__)
++        // A handheld: the whole screen, its text and controls a finger's size (the PC's floating window is too small to
++        // tap), and no moving or resizing to catch a stray drag.
++        const ImGuiViewport *viewport = ImGui::GetMainViewport();
++        const float textPixels = std::max(16.0f, viewport->Size.y / 34.0f);
++        ImGui::SetNextWindowPos(viewport->Pos, ImGuiCond_Always);
++        ImGui::SetNextWindowSize(viewport->Size, ImGuiCond_Always);
++        flags |= ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings;
++        const ImGuiStyle &base = ImGui::GetStyle();
++        ImGui::PushFont(nullptr, textPixels / std::max(0.1f, base.FontScaleMain * base.FontScaleDpi));
++        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(textPixels * 0.5f, textPixels * 0.35f));
++        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(textPixels * 0.5f, textPixels * 0.4f));
++        ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, textPixels * 0.9f);
++        ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, textPixels * 0.9f);
++        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, textPixels * 0.2f);
++        struct Restore { ~Restore() { ImGui::PopStyleVar(5); ImGui::PopFont(); } } restore;
++#else
+         ImGui::SetNextWindowSize(ImVec2(640.0f * unit, 600.0f * unit), ImGuiCond_FirstUseEver);
++#endif
+         if (focusSettings)
+         {
+             ImGui::SetNextWindowFocus();
+             focusSettings = false;
+         }
+-        if (!ImGui::Begin("Settings (F2)", &settings))
++        if (!ImGui::Begin("Settings (F2)", &settings, flags))
+         {
+             ImGui::End();
+             return;
 diff --git a/runtime/app/settings_tabs.cpp b/runtime/app/settings_tabs.cpp
-index f7317e4..070b270 100644
+index f7317e4..64be6f4 100644
 --- a/runtime/app/settings_tabs.cpp
 +++ b/runtime/app/settings_tabs.cpp
 @@ -4,6 +4,9 @@
@@ -454,7 +598,7 @@ index f7317e4..070b270 100644
  #include <mutex>
  
  namespace bozo::app::ui
-@@ -32,3 +35,76 @@ namespace bozo::app::ui
+@@ -32,3 +35,110 @@ namespace bozo::app::ui
          return g_tabs;
      }
  }
@@ -491,23 +635,57 @@ index f7317e4..070b270 100644
 +
 +    int row(const char *label, const char *value, bool enabled)
 +    {
++        // Rows for a finger as much as a D-pad: twice the text's height, and a setting's value between two arrows that
++        // a tap steps back or forward (a tap on the rest of the row steps forward, as A does).
 +        ImGui::PushID(label);
 +        ImGui::BeginDisabled(!enabled);
-+        const float height = ImGui::GetFrameHeight() * 1.1f;
-+        const bool activated = ImGui::Selectable("##row", false, ImGuiSelectableFlags_None, ImVec2(0.0f, height));
++        const ImGuiStyle &style = ImGui::GetStyle();
++        const float height = ImGui::GetFontSize() * 2.0f;
++        const bool activated = ImGui::Selectable("##row", false, ImGuiSelectableFlags_AllowOverlap, ImVec2(0.0f, height));
 +        const bool focused = enabled && ImGui::IsItemFocused();
 +        const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
++        const ImVec2 after = ImGui::GetCursorScreenPos();
 +        ImDrawList *draw = ImGui::GetWindowDrawList();
 +        const ImU32 colour = ImGui::GetColorU32(enabled ? ImGuiCol_Text : ImGuiCol_TextDisabled);
-+        const float pad = ImGui::GetStyle().FramePadding.x * 2.0f;
++        const float pad = style.FramePadding.x * 2.0f;
++        const float rounding = height * 0.2f;
++        if (focused)
++        {
++            draw->AddRectFilled(min, max, ImGui::GetColorU32(ImGuiCol_HeaderActive, 0.55f), rounding);
++            draw->AddRectFilled(min, ImVec2(min.x + height * 0.08f, max.y), ImGui::GetColorU32(ImGuiCol_CheckMark), rounding);
++        }
 +        const float y = min.y + (max.y - min.y - ImGui::GetFontSize()) * 0.5f;
-+        draw->AddText(ImVec2(min.x + pad, y), colour, label);
++        draw->AddText(ImVec2(min.x + pad + height * 0.1f, y), colour, label);
 +        int step = 0;
 +        if (value)
 +        {
-+            const std::string text = focused ? std::string("<   ") + value + "   >" : std::string(value);
-+            const float width = ImGui::CalcTextSize(text.c_str()).x;
-+            draw->AddText(ImVec2(max.x - pad - width, y), colour, text.c_str());
++            // The two arrows: square tap targets at the row's right end, the value between them.
++            const float side = height * 0.86f, gap = (height - side) * 0.5f;
++            const float valueWidth = ImGui::CalcTextSize(value).x;
++            const float right = max.x - gap;
++            const ImVec2 moreMin(right - side, min.y + gap);
++            const ImVec2 lessMin(moreMin.x - pad - valueWidth - pad - side, min.y + gap);
++            ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
++            const auto arrow = [&](const char *id, const ImVec2 &at, const char *glyph)
++            {
++                ImGui::SetCursorScreenPos(at);
++                const bool pressed = ImGui::InvisibleButton(id, ImVec2(side, side));
++                const bool held = ImGui::IsItemActive(), over = ImGui::IsItemHovered();
++                draw->AddRectFilled(at, ImVec2(at.x + side, at.y + side),
++                                    ImGui::GetColorU32(held ? ImGuiCol_ButtonActive : over ? ImGuiCol_ButtonHovered : ImGuiCol_Button,
++                                                       focused || held ? 1.0f : 0.6f),
++                                    side * 0.25f);
++                const ImVec2 g = ImGui::CalcTextSize(glyph);
++                draw->AddText(ImVec2(at.x + (side - g.x) * 0.5f, at.y + (side - g.y) * 0.5f), colour, glyph);
++                return pressed;
++            };
++            if (arrow("##less", lessMin, "<"))
++                step = -1;
++            if (arrow("##more", moreMin, ">"))
++                step = 1;
++            ImGui::PopItemFlag();
++            draw->AddText(ImVec2(moreMin.x - pad - valueWidth, y), colour, value);
++            ImGui::SetCursorScreenPos(after);
 +            if (focused)
 +            {
 +                if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft) ||
