@@ -5458,8 +5458,13 @@ constexpr ShapeSite battleShapeSites[]={
 bool nativeBattleShapes(R5900Context *c,Runtime *rt,uint32_t pc){
     if((pc&3) || !rt || !((pc>=0x4f5754 && pc<=0x4f580c) || (pc>=0x1f740c && pc<=0x1f7428) || (pc>=0x1f8994 && pc<=0x1f8a38) || (pc>=0x248570 && pc<=0x2485b4) ||
        (pc>=0x216d34 && pc<=0x216d5c) || (pc>=0x1f8844 && pc<=0x1f889c) || (pc>=0x1f8104 && pc<=0x1f81c0)))return false;
-    const auto site=std::find_if(std::begin(battleShapeSites),std::end(battleShapeSites),[&](auto &x){return x.pc==pc;});
-    if(site==std::end(battleShapeSites))return false;
+    // 114 sites, asked on every instruction of the VU0 blocks they cover: a sorted index, not a scan (the scan was
+    // the largest single cost of the game thread in a busy battle on the Odin).
+    static const auto byPc=[]{std::vector<const ShapeSite *> v;for(const auto &x:battleShapeSites)v.push_back(&x);
+        std::stable_sort(v.begin(),v.end(),[](const ShapeSite *a,const ShapeSite *b){return a->pc<b->pc;});return v;}();
+    const auto found=std::lower_bound(byPc.begin(),byPc.end(),pc,[](const ShapeSite *x,uint32_t at){return x->pc<at;});
+    if(found==byPc.end() || (*found)->pc!=pc)return false;
+    const ShapeSite *site=*found;
     uint32_t word=0;if(const auto *p=rt->memory.hostPointer(pc,4))std::memcpy(&word,p,4);
     if(word!=site->word)return false;   // another overlay at these addresses
     if(!c)throw std::runtime_error("native battle shape test has no CPU record");
