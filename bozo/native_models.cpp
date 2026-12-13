@@ -565,8 +565,13 @@ private:
 NativeModelSubmission NativeModels::capture(Runtime *rt,NativeAssets &assets,NativeTextures &textures,const NativeScene &scene,uint32_t object,const NativeFeedbackCopies *feedback){
     const auto word=[&](uint32_t at,std::source_location source=std::source_location::current()){return value<uint32_t>(rt,at,source);};
     const auto byte=[&](uint32_t at){return value<uint8_t>(rt,at);};
-    const auto real=[&](uint32_t at){const auto v=value<float>(rt,at);finite(v);return v;};
-    const auto row=[&](uint32_t n){auto v=value<std::array<float,4>>(rt,object+0x230+16*n);for(auto f:v)finite(f);return v;};
+    // A nonfinite field names its address, value and the line that read it (the plain check names only this line).
+    const auto real=[&](uint32_t at,std::source_location source=std::source_location::current()){const auto v=value<float>(rt,at);
+        if(!std::isfinite(v))throw std::runtime_error(std::format("nonfinite native model field {:x} = {:08x} (object +{:x}; native_models.cpp:{})",
+            at,std::bit_cast<uint32_t>(v),at-object,source.line()));return v;};
+    const auto row=[&](uint32_t n,std::source_location source=std::source_location::current()){auto v=value<std::array<float,4>>(rt,object+0x230+16*n);
+        for(unsigned i=0;i<4;++i)if(!std::isfinite(v[i]))throw std::runtime_error(std::format("nonfinite native model row {} lane {} = {:08x} (native_models.cpp:{})",
+            n,i,std::bit_cast<uint32_t>(v[i]),source.line()));return v;};
     const auto camera=scene.drawingCamera();const auto target=scene.frameTarget();
     if(!camera || !target)throw std::runtime_error("native model has no active camera/frame");
     const auto current=word(0x35ddf8);const auto layer=byte(object+0x65);
@@ -1430,7 +1435,19 @@ std::optional<bool> nativeModelInstruction(R5900Context *c,Runtime *rt,uint32_t 
     NativeModelSubmission submission;
     auto *feedback=vp2s::nativeCast<FeedbackOwner>(&d->host());
     try{submission=owner->nativeModels().capture(rt,assets->nativeAssets(),textures->nativeTextures(),scene->nativeScene(),object,feedback?&feedback->nativeFeedbackCopies():nullptr);}
-    catch(const std::runtime_error &e){throw std::runtime_error(std::format("native model object={:08x}: {}",object,e.what()));}
+    catch(const std::runtime_error &e){
+        // A model this port cannot draw yet (Patrick's Odin, a cutscene: object f4cb10, a working copy with a nonfinite
+        // field) is left out of this frame's picture instead of stopping the game: the draw only reads the game's state,
+        // and the game's own completion below still runs. Logged once per object and reason; VP2S_BOZO_STRICT_MODELS=1
+        // stops as before (the tests and the PC's audits).
+        static const bool strict=VP2S_ENV("VP2S_BOZO_STRICT_MODELS")!=nullptr;
+        if(strict)throw std::runtime_error(std::format("native model object={:08x}: {}",object,e.what()));
+        static std::mutex toldMutex;static std::set<std::pair<uint32_t,std::string>> told;
+        {std::lock_guard<std::mutex> toldLock(toldMutex);
+            if(told.size()<32 && told.insert({object,e.what()}).second)
+                std::fprintf(stderr,"[vp2s:models] model object %08x not drawn: %s\n",object,e.what());}
+        c->r[4].sd[0]=int32_t(object);
+        return true;}
     owner->drawNativeModel(submission);c->r[4].sd[0]=int32_t(object);
     return true; // Original compiled scene completion follows accepted native draws.
 }
