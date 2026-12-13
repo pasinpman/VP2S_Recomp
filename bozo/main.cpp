@@ -1601,19 +1601,35 @@ bool watchedNativeInstruction(uint8_t *ram,R5900Context *ctx,Runtime *rt,uint32_
 #include <map>
 #include <vector>
 #include <algorithm>
+#include <tlhelp32.h>
 namespace {
-std::atomic<const R5900Context *> profileContext{nullptr};std::atomic<uint64_t> profileFrame{0};
+std::atomic<const R5900Context *> profileContext{nullptr};std::atomic<DWORD> profileGameThread{0};std::atomic<uint64_t> profileFrame{0};
 struct SamplingProfiler{
     HANDLE target=nullptr;std::atomic<bool> stop{false};std::thread worker;std::string path;uint64_t from=0,to=~0ull;
-    std::map<uint64_t,uint64_t> host;std::map<uint32_t,uint64_t> guest,caller,outside;uint64_t samples=0;
+    std::map<uint64_t,uint64_t> host;std::vector<std::pair<DWORD,HANDLE>> others;std::map<std::pair<DWORD,uint64_t>,uint64_t> other;std::map<uint32_t,uint64_t> guest,caller,outside;uint64_t samples=0;
     void start(const char *out,uint64_t first){path=out;from=first;
         DuplicateHandle(GetCurrentProcess(),GetCurrentThread(),GetCurrentProcess(),&target,0,FALSE,DUPLICATE_SAME_ACCESS);
         timeBeginPeriod(1);
         worker=std::thread([this]{const auto base=uint64_t(GetModuleHandleW(nullptr));
+            bool onGame=false;
             while(!stop){Sleep(1);if(profileFrame<from || profileFrame>to)continue;
+                // The game's own thread (the one running onFrame), once known: the window thread mostly waits for it.
+                if(!onGame && profileGameThread)if(HANDLE h=OpenThread(THREAD_SUSPEND_RESUME|THREAD_GET_CONTEXT|THREAD_QUERY_INFORMATION,FALSE,profileGameThread)){
+                    if(h)target=h;onGame=true;}
                 if(SuspendThread(target)==DWORD(-1))continue;CONTEXT ctx{};ctx.ContextFlags=CONTEXT_CONTROL;
                 if(GetThreadContext(target,&ctx)){++host[ctx.Rip-base];if(const auto *c=profileContext.load()){++guest[c->pc];++caller[c->r[31].uw[0]];if(ctx.Rip-base>=0x10000000)++outside[c->pc];}++samples;}
-                ResumeThread(target);}});}
+                ResumeThread(target);
+                // The other threads too (VP2S_BOZO_PROFILE_ALL): where a waiting game thread's work went.
+                if(VP2S_ENV("VP2S_BOZO_PROFILE_ALL")){
+                    if(samples%500==1){for(auto &[id,h]:others)CloseHandle(h);others.clear();
+                        if(HANDLE snap=CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD,0);snap!=INVALID_HANDLE_VALUE){THREADENTRY32 te{};te.dwSize=sizeof(te);
+                            const auto me=GetCurrentThreadId(),game=GetThreadId(target);
+                            for(bool ok=Thread32First(snap,&te);ok;ok=Thread32Next(snap,&te))
+                                if(te.th32OwnerProcessID==GetCurrentProcessId() && te.th32ThreadID!=me && te.th32ThreadID!=game)
+                                    if(HANDLE h=OpenThread(THREAD_SUSPEND_RESUME|THREAD_GET_CONTEXT,FALSE,te.th32ThreadID))others.emplace_back(te.th32ThreadID,h);
+                            CloseHandle(snap);}}
+                    for(auto &[id,h]:others){if(SuspendThread(h)==DWORD(-1))continue;CONTEXT oc{};oc.ContextFlags=CONTEXT_CONTROL;
+                        if(GetThreadContext(h,&oc))++other[{id,oc.Rip-base}];ResumeThread(h);}}}});}
     ~SamplingProfiler(){if(!worker.joinable())return;stop=true;worker.join();timeEndPeriod(1);
         FILE *f=std::fopen(path.c_str(),"w");if(!f)return;
         const auto dump=[&](const char *name,auto &map){std::vector<std::pair<uint64_t,uint64_t>> v(map.begin(),map.end());
@@ -1625,7 +1641,15 @@ struct SamplingProfiler{
         std::map<std::string,uint64_t> modules;const auto base=uint64_t(GetModuleHandleW(nullptr));
         for(const auto &[rva,n]:host){if(rva<0x10000000)continue;HMODULE m=nullptr;char name[MAX_PATH]="?";
             if(GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,reinterpret_cast<LPCSTR>(base+rva),&m))GetModuleFileNameA(m,name,MAX_PATH);
-            modules[name]+=n;}
+            modules[name]+=n;
+            if(n>=20 && m)std::fprintf(f,"## outside %s+%llx %llu\n",name,(unsigned long long)(base+rva-uint64_t(m)),(unsigned long long)n);}
+        {std::map<DWORD,uint64_t> perThread;for(const auto &[k,n]:other)perThread[k.first]+=n;
+            std::vector<std::pair<std::pair<DWORD,uint64_t>,uint64_t>> v(other.begin(),other.end());std::sort(v.begin(),v.end(),[](auto a,auto b){return a.second>b.second;});
+            for(const auto &[t,n]:perThread)std::fprintf(f,"## thread %lu %llu samples\n",(unsigned long)t,(unsigned long long)n);
+            for(size_t i=0;i<v.size() && i<300;++i){const auto rva=v[i].first.second;HMODULE m=nullptr;char name[MAX_PATH]="exe";uint64_t at=rva;
+                if(rva>=0x10000000 && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,reinterpret_cast<LPCSTR>(base+rva),&m)){
+                    GetModuleFileNameA(m,name,MAX_PATH);at=base+rva-uint64_t(m);}
+                std::fprintf(f,"## other %lu %s+%llx %llu\n",(unsigned long)v[i].first.first,name,(unsigned long long)at,(unsigned long long)v[i].second);}}
         std::fprintf(f,"## modules\n");for(const auto &[name,n]:modules)std::fprintf(f,"%s %llu\n",name.c_str(),(unsigned long long)n);
         std::fclose(f);}
 };
@@ -1826,7 +1850,7 @@ int main(int argc,char **argv) {
         if(const char *out=VP2S_ENV("VP2S_BOZO_PROFILE")){
             const char *from=VP2S_ENV("VP2S_BOZO_PROFILE_FROM");
             auto previous=host.native.onFrame;
-            host.native.onFrame=[previous](uint64_t frame,const R5900Context *ctx){profileFrame=frame;profileContext=ctx;if(previous)previous(frame,ctx);};
+            host.native.onFrame=[previous](uint64_t frame,const R5900Context *ctx){profileFrame=frame;profileContext=ctx;if(!profileGameThread)profileGameThread=GetCurrentThreadId();if(previous)previous(frame,ctx);};
             if(const char *until=VP2S_ENV("VP2S_BOZO_PROFILE_TO"))profiler.to=std::stoull(until);
             profiler.start(out,from?std::stoull(from):0);
         }

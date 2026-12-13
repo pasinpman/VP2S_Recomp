@@ -1233,8 +1233,12 @@ bool nativeBattleMarkerProjection(R5900Context *c,Runtime *rt,uint32_t pc){
         {0x501c58,0xda650000,'p'},{0x501c64,0x4a000038,'-'},{0x501c68,0x48490001,'i'},{0x501c6c,0xfa460000,'s'},
         {0x501d28,0xda650000,'p'},{0x501d34,0x4a000038,'-'},{0x501d38,0x48490001,'i'},{0x501d3c,0xfa460000,'s'},
         {0x501da4,0xda650000,'p'},{0x501db0,0x4a000038,'-'},{0x501db4,0x48490001,'i'},{0x501db8,0xfa460000,'s'}};
-    const auto site=std::find_if(std::begin(sites),std::end(sites),[&](const Site &x){return x.pc==pc;});
-    if(site==std::end(sites))return false;
+    // Every native instruction in mod003's 4679e0..53a604 asks here: a sorted index, not a scan of every site.
+    static const auto byPc=[]{std::vector<const Site *> v;for(const auto &x:sites)v.push_back(&x);
+        std::stable_sort(v.begin(),v.end(),[](const Site *a,const Site *b){return a->pc<b->pc;});return v;}();
+    const auto found=std::lower_bound(byPc.begin(),byPc.end(),pc,[](const Site *x,uint32_t at){return x->pc<at;});
+    if(found==byPc.end() || (*found)->pc!=pc)return false;
+    const Site *site=*found;
     uint32_t word=0;if(const auto *p=rt->memory.hostPointer(pc,4))std::memcpy(&word,p,4);
     if(word!=site->word)return false;   // another overlay at these addresses
     if(!c)throw std::runtime_error("native battle marker projection has no CPU record");
@@ -8071,12 +8075,27 @@ struct TrailState{
     VuWords radius{},angles{},radiusRate{},angleRate{},radiusAccel{},angleAccel{},offset{},RR{},AR{};
     unsigned trail=0,trailStep=0,trailIndex=0;uint32_t length=0,next=0;VuWords head{},prev{},anchor{};
 };
-TrailState &trailState(const Runtime *rt){static std::map<const Runtime *,TrailState> states;return states[rt];}
+TrailState &trailState(const Runtime *rt){
+    static std::map<const Runtime *,TrailState> states;static const Runtime *last=nullptr;static TrailState *lastState=nullptr;
+    if(rt!=last){lastState=&states[rt];last=rt;}return *lastState;}
+// Each layout's sites by pc, sorted once: the emitter runs per particle, and a linear search of every site on every
+// instruction was most of a busy battle's frame (Patrick's slot 8 on the Odin).
+struct TrailIndex{std::vector<std::pair<uint32_t,const TrailSite *>> sites;};
+const std::array<TrailIndex,std::size(trailLayouts)> &trailIndexes(){
+    static const auto indexes=[]{std::array<TrailIndex,std::size(trailLayouts)> out;
+        for(size_t i=0;i<std::size(trailLayouts);++i){auto &v=out[i].sites;for(auto *s=trailLayouts[i].begin;s!=trailLayouts[i].end;++s)v.emplace_back(s->pc,s);
+            // The linear search kept the last match of a pc listed twice: keep the same one.
+            std::stable_sort(v.begin(),v.end(),[](const auto &a,const auto &b){return a.first<b.first;});}
+        return out;}();
+    return indexes;}
 bool nativeTrailEmitter(R5900Context *c,Runtime *rt,uint32_t pc){
     if(!rt)return false;
     const TrailLayout *layout=nullptr;const TrailSite *site=nullptr;
-    for(const auto &l:trailLayouts){const uint32_t listed=pc+l.offset;
-        if(listed>=l.lo && listed<=l.hi)for(auto *s=l.begin;s!=l.end;++s)if(s->pc==listed){layout=&l;site=s;}}
+    const auto &indexes=trailIndexes();
+    for(size_t i=0;i<std::size(trailLayouts);++i){const auto &l=trailLayouts[i];const uint32_t listed=pc+l.offset;
+        if(listed<l.lo || listed>l.hi)continue;
+        const auto &v=indexes[i].sites;auto it=std::upper_bound(v.begin(),v.end(),listed,[](uint32_t x,const auto &e){return x<e.first;});
+        if(it!=v.begin() && (--it)->first==listed){layout=&l;site=it->second;}}
     if(!site)return false;
     uint32_t word=0;if(const auto *p=rt->memory.hostPointer(pc,4))std::memcpy(&word,p,4);
     if(word!=site->word)return false;   // another overlay at these addresses
@@ -8410,8 +8429,11 @@ bool nativeSnowShift(R5900Context *c,Runtime *rt,uint32_t pc){
 bool nativeProgramEmitter(R5900Context *c,Runtime *rt,uint32_t pc){
     const auto canonical=programCanonical(pc);
     if(!rt || canonical<0x2447e4 || canonical>0x2452b0)return false;
-    const ProgramSite *site=nullptr;for(const auto &s:programSites)if(s.pc==canonical){site=&s;break;}
-    if(!site)return false;
+    static const auto byPc=[]{std::vector<const ProgramSite *> v;for(const auto &x:programSites)v.push_back(&x);
+        std::stable_sort(v.begin(),v.end(),[](const ProgramSite *a,const ProgramSite *b){return a->pc<b->pc;});return v;}();
+    const auto found=std::lower_bound(byPc.begin(),byPc.end(),canonical,[](const ProgramSite *x,uint32_t at){return x->pc<at;});
+    if(found==byPc.end() || (*found)->pc!=canonical)return false;
+    const ProgramSite *site=*found;
     uint32_t word=0;if(const auto *p=rt->memory.hostPointer(pc,4))std::memcpy(&word,p,4);
     if(word!=site->word)return false;   // another overlay at these addresses
     auto *d=vp2s::nativeCast<bozo::ee::Dispatcher>(rt->services);auto *particles=d?vp2s::nativeCast<ParticleOwner>(&d->host()):nullptr;
